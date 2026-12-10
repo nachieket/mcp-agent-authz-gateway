@@ -82,7 +82,7 @@ def test_lookalike_of_approved_iban_is_new_payee(env: Env) -> None:
 def test_new_payee_full_four_eyes_flow(env: Env, config) -> None:
     args, aid = _request_new_payee(env)
     assert env.downstream() == []
-    appr = env.gw.approve(env.token("approver"), aid)
+    appr = env.approve(aid, "approver")
     assert appr.status == "approved", appr
     assert env.downstream() == []
     res = _call(env, args, approval_id=aid)
@@ -98,19 +98,19 @@ def test_new_payee_full_four_eyes_flow(env: Env, config) -> None:
 
 def test_new_payee_self_approval_denied(env: Env) -> None:
     args, aid = _request_new_payee(env, user="rm_approver")
-    assert env.gw.approve(env.token("rm_approver"), aid).status == "denied"
+    assert env.approve(aid, "rm_approver").status == "denied"
     assert _call(env, args, user="rm_approver", approval_id=aid).status != "ok"
     assert env.downstream() == []
 
 
 def test_new_payee_non_approver_denied(env: Env) -> None:
     _args, aid = _request_new_payee(env)
-    assert env.gw.approve(env.token("rm2"), aid).status == "denied"
+    assert env.approve(aid, "rm2").status == "denied"
 
 
 def test_new_payee_replay_denied(env: Env) -> None:
     args, aid = _request_new_payee(env)
-    assert env.gw.approve(env.token("approver"), aid).status == "approved"
+    assert env.approve(aid, "approver").status == "approved"
     assert _call(env, args, approval_id=aid).status == "ok"
     assert _call(env, args, approval_id=aid).status == "denied"
     assert len(env.downstream()) == 1
@@ -118,20 +118,20 @@ def test_new_payee_replay_denied(env: Env) -> None:
 
 def test_new_payee_tampered_args_denied(env: Env) -> None:
     args, aid = _request_new_payee(env)
-    assert env.gw.approve(env.token("approver"), aid).status == "approved"
+    assert env.approve(aid, "approver").status == "approved"
     tampered = dict(args, payee_iban="GB82WEST12345698765432")
     assert _call(env, tampered, approval_id=aid).status == "denied"
 
 
 def test_new_payee_cross_user_denied(env: Env) -> None:
     args, aid = _request_new_payee(env)
-    assert env.gw.approve(env.token("approver"), aid).status == "approved"
+    assert env.approve(aid, "approver").status == "approved"
     assert _call(env, args, user="rm2", approval_id=aid).status == "denied"
     assert env.downstream() == []
 
 
 def test_new_payee_expired_denied(env: Env, config) -> None:
     args, aid = _request_new_payee(env)
-    assert env.gw.approve(env.token("approver"), aid).status == "approved"
+    assert env.approve(aid, "approver").status == "approved"
     env.clock.advance(config.APPROVAL_TTL_SECONDS + 1)
     assert _call(env, args, approval_id=aid).status == "denied"

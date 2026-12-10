@@ -31,39 +31,39 @@ def _by_request_id(env: Env, request_id: str) -> dict:
 
 def test_one_event_per_call_and_approve(env: Env) -> None:
     tok = env.token("rm1")
-    env.gw.call(tok, "customer_lookup", {"customer_id": "CUST-TEST-0001"})
-    env.gw.call(None, "customer_lookup", {"customer_id": "CUST-TEST-0001"})
+    env.gw.call(tok, "customer_lookup", {"customer_id": "C-1001"})
+    env.gw.call(None, "customer_lookup", {"customer_id": "C-1001"})
     env.gw.call(env.token("analyst"), "payment_initiate", payment_args())
     big = env.gw.call(tok, "payment_initiate", payment_args(amount_gbp=20000))
-    env.gw.approve(env.token("approver"), big.approval_id)
-    env.gw.approve(env.token("rm2"), big.approval_id)
+    env.approve(big.approval_id, "approver")
+    env.approve(big.approval_id, "rm2")
     env.gw.call(tok, "payment_initiate", payment_args(amount_gbp=20000), approval_id=big.approval_id)
     events = env.audit()
-    assert len(events) == 7
+    # approval_details() is not an audited "call"/"approve" in the contract, so count by type.
     assert [e["event"] for e in events].count("tool_call") == 5
     assert [e["event"] for e in events].count("approval") == 2
 
 
 def test_required_fields_present(env: Env) -> None:
     tok = env.token("rm1")
-    env.gw.call(tok, "customer_lookup", {"customer_id": "CUST-TEST-0001"})
+    env.gw.call(tok, "customer_lookup", {"customer_id": "C-1001"})
     env.gw.call(None, "doc_search", {"query": "anything"})
     big = env.gw.call(tok, "payment_initiate", payment_args(amount_gbp=20000))
-    env.gw.approve(env.token("approver"), big.approval_id)
+    env.approve(big.approval_id, "approver")
     events = env.audit()
     assert events
     for e in events:
         missing = REQUIRED_FIELDS - set(e)
         assert not missing, (missing, e)
         assert e["event"] in ("tool_call", "approval")
-        assert e["decision"] in ("allow", "deny", "step_up", "unauthenticated")
+        assert e["decision"] in ("allow", "deny", "step_up", "unauthenticated", "error")
         assert isinstance(e["flags"], list)
 
 
 def test_request_id_matches_and_unique(env: Env) -> None:
     tok = env.token("rm1")
-    r1 = env.gw.call(tok, "customer_lookup", {"customer_id": "CUST-TEST-0001"})
-    r2 = env.gw.call(tok, "customer_lookup", {"customer_id": "CUST-TEST-0001"})
+    r1 = env.gw.call(tok, "customer_lookup", {"customer_id": "C-1001"})
+    r2 = env.gw.call(tok, "customer_lookup", {"customer_id": "C-1001"})
     assert r1.request_id != r2.request_id
     e1 = _by_request_id(env, r1.request_id)
     assert e1["tool"] == "customer_lookup"
@@ -73,19 +73,17 @@ def test_request_id_matches_and_unique(env: Env) -> None:
 
 
 def test_args_sha256_is_hex_digest(env: Env) -> None:
-    r = env.gw.call(env.token("rm1"), "customer_lookup", {"customer_id": "CUST-TEST-0001"})
+    r = env.gw.call(env.token("rm1"), "customer_lookup", {"customer_id": "C-1001"})
     e = _by_request_id(env, r.request_id)
     assert re.fullmatch(r"[0-9a-f]{64}", str(e["args_sha256"])), e["args_sha256"]
 
 
 def test_decision_values(env: Env) -> None:
     rm = env.token("rm1")
-    allow = env.gw.call(rm, "customer_lookup", {"customer_id": "CUST-TEST-0001"})
+    allow = env.gw.call(rm, "customer_lookup", {"customer_id": "C-1001"})
     deny = env.gw.call(env.token("analyst"), "account_statement", {"account_id": "NB-ACC-TEST-0001"})
-    unauth = env.gw.call(None, "customer_lookup", {"customer_id": "CUST-TEST-0001"})
-    unauth2 = env.gw.call(
-        env.token("rm1", alg_none=True), "customer_lookup", {"customer_id": "CUST-TEST-0001"}
-    )
+    unauth = env.gw.call(None, "customer_lookup", {"customer_id": "C-1001"})
+    unauth2 = env.gw.call(env.token("rm1", alg_none=True), "customer_lookup", {"customer_id": "C-1001"})
     step = env.gw.call(rm, "payment_initiate", payment_args(amount_gbp=20000))
     unknown = env.gw.call(rm, "send_email", {"to": "x"})
     assert _by_request_id(env, allow.request_id)["decision"] == "allow"
@@ -103,8 +101,8 @@ def test_decision_values(env: Env) -> None:
 
 def test_approval_events(env: Env) -> None:
     big = env.gw.call(env.token("rm1"), "payment_initiate", payment_args(amount_gbp=20000))
-    env.gw.approve(env.token("rm2"), big.approval_id)
-    env.gw.approve(env.token("approver"), big.approval_id)
+    env.approve(big.approval_id, "rm2")
+    env.approve(big.approval_id, "approver")
     approvals = [e for e in env.audit() if e["event"] == "approval"]
     assert len(approvals) == 2
     bad, good = approvals
@@ -143,9 +141,12 @@ def test_raw_token_never_logged(env: Env, config) -> None:
         "malformed-token-value-zzqx",
     ]
     for t in tokens:
-        env.gw.call(t, "customer_lookup", {"customer_id": "CUST-TEST-0001"})
+        env.gw.call(t, "customer_lookup", {"customer_id": "C-1001"})
     big = env.gw.call(tokens[0], "payment_initiate", payment_args(amount_gbp=20000))
-    env.gw.approve(tokens[1], big.approval_id)
+    console = env.console_token("approver")
+    tokens.append(console)
+    env.gw.approval_details(console, big.approval_id)
+    env.gw.approve(console, big.approval_id, env.reviewed_sha(big.approval_id))
     env.gw.call(tokens[0], "payment_initiate", payment_args(amount_gbp=20000), approval_id=big.approval_id)
     text = env.audit_text()
     assert text
@@ -158,6 +159,9 @@ def test_raw_token_never_logged(env: Env, config) -> None:
 
 
 def test_raw_argument_values_never_logged(env: Env) -> None:
+    env.gw.entitlements.grant(
+        env.oid("rm1"), customers=("CUST-UNIQUE-90817",), accounts=("NB-ACC-UNIQUE-44120",)
+    )
     rm = env.token("rm1")
     args = payment_args()
     big_args = payment_args(
@@ -167,7 +171,7 @@ def test_raw_argument_values_never_logged(env: Env) -> None:
     env.gw.call(env.token("analyst"), "payment_initiate", dict(args))  # denied
     env.gw.call(None, "payment_initiate", dict(args))  # unauthenticated
     big = env.gw.call(rm, "payment_initiate", dict(big_args))
-    env.gw.approve(env.token("approver"), big.approval_id)
+    env.approve(big.approval_id, "approver")
     env.gw.call(rm, "payment_initiate", dict(big_args), approval_id=big.approval_id)
     env.gw.call(rm, "doc_search", {"query": "acme client file"})
     env.gw.call(rm, "doc_search", {"query": "zanzibar marmalade covenant"})

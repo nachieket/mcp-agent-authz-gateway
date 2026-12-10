@@ -20,7 +20,7 @@ def _request(env: Env, user: str = "rm1", **overrides: Any) -> tuple[dict[str, A
 
 
 def _approve(env: Env, approval_id: str, user: str = "approver") -> None:
-    appr = env.gw.approve(env.token(user), approval_id)
+    appr = env.approve(approval_id, user)
     assert appr.status == "approved", appr
 
 
@@ -77,7 +77,7 @@ def test_without_approval_id_retry_still_requires_approval(env: Env) -> None:
 def test_approval_by_non_approver_denied(env: Env) -> None:
     args, aid = _request(env)
     for user in ("rm2", "analyst"):
-        appr = env.gw.approve(env.token(user), aid)
+        appr = env.approve(aid, user)
         assert appr.status == "denied", (user, appr)
     # And the approval is still not usable (exact status for a pending approval is unspecified).
     res = env.gw.call(env.token("rm1"), "payment_initiate", dict(args), approval_id=aid)
@@ -87,7 +87,7 @@ def test_approval_by_non_approver_denied(env: Env) -> None:
 def test_self_approval_denied_even_with_approver_role(env: Env) -> None:
     before = len(env.downstream())
     args, aid = _request(env, user="rm_approver")
-    appr = env.gw.approve(env.token("rm_approver"), aid)
+    appr = env.approve(aid, "rm_approver")
     assert appr.status == "denied", appr
     res = env.gw.call(env.token("rm_approver"), "payment_initiate", dict(args), approval_id=aid)
     assert res.status != "ok", res
@@ -140,8 +140,9 @@ def test_retry_as_different_user_denied(env: Env) -> None:
 
 def test_approve_after_ttl_denied(env: Env, config) -> None:
     _args, aid = _request(env)
+    sha = env.reviewed_sha(aid)  # reviewed in time, submitted too late
     env.clock.advance(config.APPROVAL_TTL_SECONDS + 1)
-    appr = env.gw.approve(env.token("approver"), aid)
+    appr = env.approve(aid, "approver", sha=sha)
     assert appr.status == "denied", appr
 
 
@@ -163,7 +164,7 @@ def test_use_within_ttl_ok(env: Env, config) -> None:
 
 
 def test_unknown_approval_id_approve_denied(env: Env) -> None:
-    appr = env.gw.approve(env.token("approver"), "does-not-exist-0000")
+    appr = env.approve("does-not-exist-0000")
     assert appr.status == "denied", appr
 
 

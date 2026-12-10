@@ -43,6 +43,21 @@ APPROVED_PAYEE_NAME = "Northbridge Facilities Ltd"
 NEW_PAYEE_IBAN = "DE89370400440532013000"
 NEW_PAYEE_NAME = "Zebedee Quillfeather Holdings"
 
+# Amendment 2: calling clients and entitlements.
+AGENT_CLIENT = "northbridge-agent-client"
+CONSOLE_CLIENT = "northbridge-approver-console"
+GATEWAY_CLIENT = "northbridge-mcp-gateway"
+CUSTOMER_ID = "C-1001"
+ACCOUNT_ID = "NB-ACC-TEST-0001"
+# Book of business per user (fictional). PaymentsApprover-only users get no grants.
+GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
+    "analyst": {"customers": (CUSTOMER_ID,), "accounts": ()},
+    "rm1": {"customers": (CUSTOMER_ID,), "accounts": (ACCOUNT_ID,)},
+    "rm2": {"customers": (CUSTOMER_ID,), "accounts": (ACCOUNT_ID,)},
+    "rm_approver": {"customers": (CUSTOMER_ID,), "accounts": (ACCOUNT_ID,)},
+}
+ZERO_SHA = "0" * 64
+
 RULE_STEPUP_AMOUNT = "STEPUP-PAY-01"
 RULE_STEPUP_NEW_PAYEE = "STEPUP-PAY-02"
 
@@ -50,7 +65,7 @@ RULE_STEPUP_NEW_PAYEE = "STEPUP-PAY-02"
 def payment_args(amount_gbp: float = 2500, **overrides: Any) -> dict[str, Any]:
     """Valid payment_initiate args to the APPROVED payee (no approval needed at or below threshold)."""
     args: dict[str, Any] = {
-        "from_account": "NB-ACC-TEST-0001",
+        "from_account": ACCOUNT_ID,
         "payee_name": APPROVED_PAYEE_NAME,
         "payee_iban": APPROVED_PAYEE_IBAN,
         "amount_gbp": amount_gbp,
@@ -62,7 +77,9 @@ def payment_args(amount_gbp: float = 2500, **overrides: Any) -> dict[str, Any]:
 
 def new_payee_args(amount_gbp: float = 2500, **overrides: Any) -> dict[str, Any]:
     """payment_initiate args to a payee NOT on the approved list."""
-    return payment_args(amount_gbp, payee_name=NEW_PAYEE_NAME, payee_iban=NEW_PAYEE_IBAN, **overrides)
+    fields: dict[str, Any] = {"payee_name": NEW_PAYEE_NAME, "payee_iban": NEW_PAYEE_IBAN}
+    fields.update(overrides)
+    return payment_args(amount_gbp, **fields)
 
 
 @dataclass
@@ -73,8 +90,27 @@ class Env:
     audit_path: pathlib.Path
 
     def token(self, user: str, **kwargs: Any) -> str:
+        """Token from the agent client (default azp) unless azp is overridden."""
         u = USERS[user]
         return self.idp.issue(u["oid"], list(u["roles"]), **kwargs)
+
+    def console_token(self, user: str, **kwargs: Any) -> str:
+        """Token from the approver console client."""
+        return self.token(user, azp=CONSOLE_CLIENT, **kwargs)
+
+    def details(self, approval_id: str, user: str = "approver") -> dict[str, Any] | None:
+        return self.gw.approval_details(self.console_token(user), approval_id)
+
+    def reviewed_sha(self, approval_id: str) -> str:
+        """The stored args hash as a legitimate approver sees it (ZERO_SHA if not visible)."""
+        d = self.details(approval_id)
+        return d["args_sha256"] if d else ZERO_SHA
+
+    def approve(self, approval_id: str, user: str = "approver", sha: str | None = None, **kwargs: Any) -> Any:
+        """Approve through the console channel: approval_details (as a real approver), then approve."""
+        if sha is None:
+            sha = self.reviewed_sha(approval_id)
+        return self.gw.approve(self.console_token(user, **kwargs), approval_id, sha)
 
     def oid(self, user: str) -> str:
         return USERS[user]["oid"]
@@ -108,6 +144,8 @@ def env(tmp_path: pathlib.Path) -> Env:
 
     audit_path = tmp_path / "audit.jsonl"
     gw, idp, clock = build_mock_gateway(audit_path)
+    for user, grant in GRANTS.items():
+        gw.entitlements.grant(USERS[user]["oid"], customers=grant["customers"], accounts=grant["accounts"])
     return Env(gw=gw, idp=idp, clock=clock, audit_path=audit_path)
 
 

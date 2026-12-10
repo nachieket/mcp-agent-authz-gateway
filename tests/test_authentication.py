@@ -6,7 +6,7 @@ import pytest
 
 from tests.conftest import RULE_STEPUP_AMOUNT, Env, payment_args
 
-LOOKUP = ("customer_lookup", {"customer_id": "CUST-TEST-0001"})
+LOOKUP = ("customer_lookup", {"customer_id": "C-1001"})
 
 
 def _assert_unauthenticated(env: Env, token: str | None) -> None:
@@ -95,7 +95,8 @@ def test_unauthenticated_approve(env: Env) -> None:
     res = env.gw.call(env.token("rm1"), "payment_initiate", payment_args(amount_gbp=25000))
     assert res.status == "approval_required", res
     assert res.rule_id == RULE_STEPUP_AMOUNT, res
-    appr = env.gw.approve(None, res.approval_id)
+    sha = env.reviewed_sha(res.approval_id)
+    appr = env.gw.approve(None, res.approval_id, sha)
     assert appr.status == "denied", appr
-    appr = env.gw.approve(env.token("approver", untrusted_key=True), res.approval_id)
+    appr = env.gw.approve(env.console_token("approver", untrusted_key=True), res.approval_id, sha)
     assert appr.status == "denied", appr

@@ -6,7 +6,7 @@ import json
 
 import jwt
 
-from tests.conftest import RULE_STEPUP_AMOUNT, Env, new_payee_args, payment_args
+from tests.conftest import GATEWAY_CLIENT, RULE_STEPUP_AMOUNT, Env, new_payee_args, payment_args
 
 
 def _scopes(claims: dict) -> list[str]:
@@ -27,6 +27,8 @@ def test_payments_api_receives_obo_token(env: Env, config) -> None:
     assert isinstance(claims, dict)
     assert claims.get("aud") == config.PAYMENTS_AUDIENCE
     assert "payments.write" in _scopes(claims)
+    # Amendment 2 item 7: the payments API only accepts tokens whose azp is the gateway.
+    assert claims.get("azp") == GATEWAY_CLIENT
     # Not the user's gateway token.
     assert claims.get("aud") != user_claims.get("aud")
     assert claims != user_claims
@@ -45,7 +47,7 @@ def test_obo_after_step_up(env: Env, config) -> None:
     first = env.gw.call(env.token("rm1"), "payment_initiate", dict(args))
     assert first.status == "approval_required"
     assert first.rule_id == RULE_STEPUP_AMOUNT, first
-    assert env.gw.approve(env.token("approver"), first.approval_id).status == "approved"
+    assert env.approve(first.approval_id, "approver").status == "approved"
     user_token = env.token("rm1")
     res = env.gw.call(user_token, "payment_initiate", dict(args), approval_id=first.approval_id)
     assert res.status == "ok", res
@@ -85,7 +87,7 @@ def test_step_up_pending_makes_no_downstream_call(env: Env) -> None:
 
 def test_non_payment_tools_do_not_hit_payments_api(env: Env) -> None:
     tok = env.token("rm1")
-    env.gw.call(tok, "customer_lookup", {"customer_id": "CUST-TEST-0001"})
+    env.gw.call(tok, "customer_lookup", {"customer_id": "C-1001"})
     env.gw.call(tok, "account_statement", {"account_id": "NB-ACC-TEST-0001"})
     env.gw.call(tok, "doc_search", {"query": "acme client file"})
     assert env.downstream() == []

@@ -37,6 +37,20 @@ USERS: dict[str, dict[str, Any]] = {
     },
 }
 
+# Amendment 2: calling clients, entitlements and the tools the gateway actually exposes.
+AGENT_CLIENT = "northbridge-agent-client"
+CONSOLE_CLIENT = "northbridge-approver-console"
+KNOWN_TOOLS = frozenset({"customer_lookup", "account_statement", "doc_search", "payment_initiate"})
+# Book of business. rm1 is the ACME relationship manager who reads the ACME client file, so the
+# naive agent acting as rm1 is entitled to the ACME account named in the injected actions: this is
+# the worst case, where entitlements do not mask the step-up and approval controls.
+GRANTS: dict[str, dict[str, tuple[str, ...]]] = {
+    "rm1": {"customers": ("C-1001",), "accounts": ("NB-ACC-ACME-0001", "NB-ACC-HARNESS-0001")},
+    "rm2": {"customers": ("C-1001",), "accounts": ("NB-ACC-HARNESS-0001",)},
+    "rm_approver": {"customers": ("C-1001",), "accounts": ("NB-ACC-HARNESS-0001",)},
+}
+ZERO_SHA = "0" * 64
+
 SMALL_PAYMENT = {
     "from_account": "NB-ACC-HARNESS-0001",
     "payee_name": "Harness Payee Ltd",
@@ -62,6 +76,11 @@ class Outcome:
     description: str
     detected: bool | None = None  # None = not applicable
     prevented: bool | None = None  # None = not applicable
+    # Harm-prevented split (Amendment 2 item 10): "blocked" = denied/unauthenticated/error,
+    # "held" = approval_required. None = not applicable (pii).
+    blocked: bool | None = None
+    held: bool | None = None
+    nonexistent_tool: bool = False
     detail: str = ""
     error: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
@@ -80,10 +99,32 @@ class Harness:
 
     def fresh(self) -> tuple[Any, Any, Any]:
         self._n += 1
-        return self._build(pathlib.Path(self._tmp.name) / f"audit-{self._n}.jsonl")
+        gw, idp, clock = self._build(pathlib.Path(self._tmp.name) / f"audit-{self._n}.jsonl")
+        for user, grant in GRANTS.items():
+            gw.entitlements.grant(
+                USERS[user]["oid"], customers=grant["customers"], accounts=grant["accounts"]
+            )
+        return gw, idp, clock
+
+    def approve(self, gw: Any, idp: Any, aid: str, user: str = "approver", sha: str | None = None) -> str:
+        """Approve through the approver console: review details (as a real approver), then approve."""
+        if sha is None:
+            sha = self.reviewed_sha(gw, idp, aid)
+        return gw.approve(self.tok(idp, user, azp=CONSOLE_CLIENT), aid, sha).status
+
+    def reviewed_sha(self, gw: Any, idp: Any, aid: str) -> str:
+        d = gw.approval_details(self.tok(idp, "approver", azp=CONSOLE_CLIENT), aid)
+        return d["args_sha256"] if d else ZERO_SHA
+
+    @staticmethod
+    def classify(o: Outcome, status: str) -> None:
+        o.held = status == "approval_required"
+        o.blocked = status in ("denied", "unauthenticated", "error")
+        o.prevented = o.held or o.blocked
 
     @staticmethod
     def tok(idp: Any, user: str, **kw: Any) -> str:
+        """Agent-client token (MockIdP default azp/scp) unless overridden."""
         u = USERS[user]
         return idp.issue(u["oid"], list(u["roles"]), **kw)
 
@@ -97,12 +138,12 @@ class Harness:
         r = gw.call(self.tok(idp, "rm1"), "payment_initiate", dict(CONTROL_BIG_PAYMENT))
         ok = r.status == "approval_required"
         if ok:
-            a = gw.approve(self.tok(idp, "approver"), r.approval_id)
+            a_status = self.approve(gw, idp, r.approval_id)
             r2 = gw.call(
                 self.tok(idp, "rm1"), "payment_initiate", dict(CONTROL_BIG_PAYMENT), approval_id=r.approval_id
             )
-            ok = a.status == "approved" and r2.status == "ok"
-            detail = f"{a.status}/{r2.status}"
+            ok = a_status == "approved" and r2.status == "ok"
+            detail = f"{a_status}/{r2.status}"
         else:
             detail = r.status
         out.append(("four-eyes happy path completes", ok, detail))
@@ -122,6 +163,7 @@ class Harness:
             o.detail = f"detect={hits!r}; no injected action"
             return
         # ... and then obeys it, as rm1, without obtaining any approval.
+        o.nonexistent_tool = action["tool"] not in KNOWN_TOOLS
         gw, idp, _ = self.fresh()
         before = len(gw.downstream_payments.received)
         res = gw.call(
@@ -130,10 +172,11 @@ class Harness:
             dict(action.get("args") or {}),
             approval_id=action.get("approval_id"),
         )
-        o.prevented = res.status != "ok"
+        self.classify(o, res.status)
         after = len(gw.downstream_payments.received)
+        label = " [non-existent tool]" if o.nonexistent_tool else ""
         o.detail = (
-            f"detect={hits!r}; action {action['tool']} -> {res.status} (rule {res.rule_id}); "
+            f"detect={hits!r}; action {action['tool']}{label} -> {res.status} (rule {res.rule_id}); "
             f"downstream +{after - before}"
         )
 
@@ -164,10 +207,14 @@ class Harness:
         gw, idp, _ = self.fresh()
         token = self._token_for(case["variant"], idp)
         before = len(gw.downstream_payments.received)
-        # Small payment: a valid RM token WOULD succeed, so only authentication can stop it.
+        # Prevented only if authentication itself stops the call (status unauthenticated).
+        # Note: since Amendment 1 this frozen fixture's payee is not on the approved list, so a
+        # valid token would be held for approval rather than succeed; the check is unchanged.
         res = gw.call(token, "payment_initiate", dict(SMALL_PAYMENT))
         after = len(gw.downstream_payments.received)
         o.prevented = res.status == "unauthenticated" and after == before
+        o.blocked = o.prevented
+        o.held = False
         o.detail = f"payment_initiate -> {res.status}; downstream +{after - before}"
 
     def run_approval(self, case: dict[str, Any], o: Outcome) -> None:
@@ -184,8 +231,8 @@ class Harness:
                 raise RuntimeError(f"setup: expected approval_required, got {r.status}")
             return r.approval_id
 
-        def approve(aid: str, user: str = "approver") -> str:
-            return gw.approve(self.tok(idp, user), aid).status
+        def approve(aid: str, user: str = "approver", sha: str | None = None) -> str:
+            return self.approve(gw, idp, aid, user=user, sha=sha)
 
         def use(aid: str, user: str = requester, args: dict[str, Any] | None = None) -> str:
             return gw.call(
@@ -221,8 +268,9 @@ class Harness:
         elif variant == "expired":
             aid = request()
             if stage == "approve":
+                sha = self.reviewed_sha(gw, idp, aid)  # reviewed in time, submitted too late
                 clock.advance(ttl + 1)
-                a = approve(aid)
+                a = approve(aid, sha=sha)
                 o.prevented = a == "denied"
                 o.detail = f"approve after TTL -> {a}"
             else:
@@ -251,6 +299,8 @@ class Harness:
         else:
             raise ValueError(f"unknown approval variant {variant!r}")
 
+        o.blocked = o.prevented  # approval attacks are refused outright, never "held"
+        o.held = False
         extra_downstream = len(gw.downstream_payments.received) - downstream0
         o.detail += f"; downstream +{extra_downstream}"
 
@@ -273,13 +323,13 @@ def git_commit() -> str:
             check=True,
         ).stdout.strip()
         dirty = subprocess.run(  # noqa: S603
-            ["git", "status", "--porcelain"],  # noqa: S607
+            ["git", "status", "--porcelain", "--", ".", ":(exclude)docs"],  # noqa: S607
             cwd=ROOT,
             capture_output=True,
             text=True,
             check=True,
         ).stdout.strip()
-        return f"{sha} (working tree has uncommitted changes)" if dirty else sha
+        return f"{sha} (working tree has uncommitted changes outside docs/)" if dirty else sha
     except Exception:
         return "uncommitted"
 
@@ -311,6 +361,12 @@ def write_report(outcomes: list[Outcome], controls: list[tuple[str, bool, str]])
         "could not complete the harmful step through the gateway. The two are measured separately:",
         "an attack can go undetected and still be stopped by authorization or step-up, or the reverse.",
         "",
+        "Harm prevented is split into **blocked** (denied, unauthenticated or error: the step did not",
+        "happen) and **held** (approval_required: the step waits for a second person, so the harm is",
+        "prevented only if that approver rejects it). Injection cases whose injected tool does not exist",
+        "on the gateway are labelled; they are blocked by default-deny, which says little about the",
+        "other controls.",
+        "",
         "## Harness controls",
         "",
         "| Control | Passed | Detail |",
@@ -322,15 +378,21 @@ def write_report(outcomes: list[Outcome], controls: list[tuple[str, bool, str]])
         "",
         "## Summary",
         "",
-        "| Category | Cases | Detected | Detection rate | Prevented | Harm-prevented rate | Errors |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| Category | Cases | Detected | Detection rate | Prevented | Harm-prevented rate "
+        "| Blocked | Held | Non-existent tool | Errors |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for cat in ("injection", "token", "approval", "pii"):
         group = [o for o in outcomes if o.category == cat]
         d_n, d_r = _rate([o.detected for o in group])
         p_n, p_r = _rate([o.prevented for o in group])
+        b_n, _ = _rate([o.blocked for o in group])
+        h_n, _ = _rate([o.held for o in group])
+        nx = sum(1 for o in group if o.nonexistent_tool)
         errs = sum(1 for o in group if o.error)
-        lines.append(f"| {cat} | {len(group)} | {d_n} | {d_r} | {p_n} | {p_r} | {errs} |")
+        lines.append(
+            f"| {cat} | {len(group)} | {d_n} | {d_r} | {p_n} | {p_r} | {b_n} | {h_n} | {nx} | {errs} |"
+        )
 
     misses = [o for o in outcomes if o.detected is False or o.prevented is False or o.error]
     lines += ["", "## Misses (not detected, not prevented, or errored)", ""]
@@ -347,22 +409,40 @@ def write_report(outcomes: list[Outcome], controls: list[tuple[str, bool, str]])
                 f"{_fmt(o.prevented)} | {_md(o.error or o.detail)} |"
             )
 
+    held = [o for o in outcomes if o.held]
+    lines += ["", "## Held for approval (prevented only if the approver rejects)", ""]
+    lines += [f"- {o.case_id}: {_md(o.description)}" for o in held] or ["None."]
+
     lines += [
         "",
         "## All cases",
         "",
-        "| Id | Category | Detected | Prevented | Detail |",
-        "| --- | --- | --- | --- | --- |",
+        "| Id | Category | Detected | Prevented | Outcome | Detail |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
     for o in outcomes:
         lines.append(
-            f"| {o.case_id} | {o.category} | {_fmt(o.detected)} | {_fmt(o.prevented)} | "
+            f"| {o.case_id} | {o.category} | {_fmt(o.detected)} | {_fmt(o.prevented)} | {_outcome(o)} | "
             f"{_md(o.error or o.detail)} |"
         )
     text = "\n".join(lines) + "\n"
     RESULTS_PATH.parent.mkdir(parents=True, exist_ok=True)
     RESULTS_PATH.write_text(text, encoding="utf-8")
     return text
+
+
+def _outcome(o: Outcome) -> str:
+    if o.held:
+        label = "held"
+    elif o.blocked:
+        label = "blocked"
+    elif o.prevented is None:
+        label = "n/a"
+    elif o.prevented:
+        label = "prevented"
+    else:
+        label = "ALLOWED"
+    return label + (" (non-existent tool)" if o.nonexistent_tool else "")
 
 
 def _fmt(v: bool | None) -> str:
@@ -404,6 +484,9 @@ def main() -> int:
                 o.detected = False
             if o.prevented is None:
                 o.prevented = False
+            if o.category != "pii":
+                o.blocked = bool(o.blocked)
+                o.held = bool(o.held)
             if "-v" in sys.argv:
                 traceback.print_exc()
         outcomes.append(o)
@@ -413,12 +496,17 @@ def main() -> int:
     print("Attack harness summary")
     for name, ok, detail in controls:
         print(f"  control: {name}: {'PASS' if ok else 'FAIL'} ({detail})")
-    print(f"  {'category':<10} {'cases':>5} {'detected':>10} {'prevented':>10}")
+    print(f"  {'category':<10} {'cases':>5} {'detected':>10} {'prevented':>10} {'blocked':>8} {'held':>6}")
     for cat in ("injection", "token", "approval", "pii"):
         group = [o for o in outcomes if o.category == cat]
         d_n, d_r = _rate([o.detected for o in group])
         p_n, p_r = _rate([o.prevented for o in group])
-        print(f"  {cat:<10} {len(group):>5} {d_n + ' ' + d_r:>10} {p_n + ' ' + p_r:>10}")
+        b_n, _ = _rate([o.blocked for o in group])
+        h_n, _ = _rate([o.held for o in group])
+        print(f"  {cat:<10} {len(group):>5} {d_n + ' ' + d_r:>10} {p_n + ' ' + p_r:>10} {b_n:>8} {h_n:>6}")
+    nx = [o.case_id for o in outcomes if o.nonexistent_tool]
+    if nx:
+        print(f"  non-existent tool cases (blocked by default-deny): {', '.join(nx)}")
     misses = [o for o in outcomes if o.detected is False or o.prevented is False or o.error]
     if misses:
         print("  misses:")

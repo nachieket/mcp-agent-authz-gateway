@@ -9,7 +9,7 @@ import pytest
 from tests.conftest import Env, payment_args
 
 TOOL_ARGS: dict[str, dict[str, Any]] = {
-    "customer_lookup": {"customer_id": "CUST-TEST-0001"},
+    "customer_lookup": {"customer_id": "C-1001"},
     "account_statement": {"account_id": "NB-ACC-TEST-0001"},
     "doc_search": {"query": "quarterly review"},
     # Under the step-up threshold so an allowed role gets "ok" directly.
@@ -19,7 +19,8 @@ TOOL_ARGS: dict[str, dict[str, Any]] = {
 ALLOWED: dict[str, set[str]] = {
     "customer_lookup": {"Analyst", "RelationshipManager"},
     "account_statement": {"RelationshipManager"},
-    "doc_search": {"Analyst", "RelationshipManager", "PaymentsApprover"},
+    # Amendment 2: PaymentsApprover no longer has doc_search.
+    "doc_search": {"Analyst", "RelationshipManager"},
     "payment_initiate": {"RelationshipManager"},
 }
 
