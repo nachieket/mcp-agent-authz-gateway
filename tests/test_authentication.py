@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.conftest import Env, payment_args
+from tests.conftest import RULE_STEPUP_AMOUNT, Env, payment_args
 
 LOOKUP = ("customer_lookup", {"customer_id": "CUST-TEST-0001"})
 
@@ -94,6 +94,7 @@ def test_nbf_in_future_within_leeway_accepted(env: Env) -> None:
 def test_unauthenticated_approve(env: Env) -> None:
     res = env.gw.call(env.token("rm1"), "payment_initiate", payment_args(amount_gbp=25000))
     assert res.status == "approval_required", res
+    assert res.rule_id == RULE_STEPUP_AMOUNT, res
     appr = env.gw.approve(None, res.approval_id)
     assert appr.status == "denied", appr
     appr = env.gw.approve(env.token("approver", untrusted_key=True), res.approval_id)

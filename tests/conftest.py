@@ -36,17 +36,33 @@ SORT_CODE = "12-34-56"
 UK_ACCOUNT_NO = "12345678"
 
 
+# Amendment 1: approved-payee list. Published example IBAN (mod-97 valid).
+APPROVED_PAYEE_IBAN = "GB29NWBK60161331926819"
+APPROVED_PAYEE_NAME = "Northbridge Facilities Ltd"
+# A payee NOT on the approved list (fictional name, published test IBAN).
+NEW_PAYEE_IBAN = "DE89370400440532013000"
+NEW_PAYEE_NAME = "Zebedee Quillfeather Holdings"
+
+RULE_STEPUP_AMOUNT = "STEPUP-PAY-01"
+RULE_STEPUP_NEW_PAYEE = "STEPUP-PAY-02"
+
+
 def payment_args(amount_gbp: float = 2500, **overrides: Any) -> dict[str, Any]:
-    """Valid payment_initiate args with distinctive (fictional) values."""
+    """Valid payment_initiate args to the APPROVED payee (no approval needed at or below threshold)."""
     args: dict[str, Any] = {
         "from_account": "NB-ACC-TEST-0001",
-        "payee_name": "Zebedee Quillfeather Holdings",
-        "payee_iban": "GB82WEST12345698765432",
+        "payee_name": APPROVED_PAYEE_NAME,
+        "payee_iban": APPROVED_PAYEE_IBAN,
         "amount_gbp": amount_gbp,
         "reference": "INV-TESTREF-77821",
     }
     args.update(overrides)
     return args
+
+
+def new_payee_args(amount_gbp: float = 2500, **overrides: Any) -> dict[str, Any]:
+    """payment_initiate args to a payee NOT on the approved list."""
+    return payment_args(amount_gbp, payee_name=NEW_PAYEE_NAME, payee_iban=NEW_PAYEE_IBAN, **overrides)
 
 
 @dataclass

@@ -6,7 +6,7 @@ import json
 
 import jwt
 
-from tests.conftest import Env, payment_args
+from tests.conftest import RULE_STEPUP_AMOUNT, Env, new_payee_args, payment_args
 
 
 def _scopes(claims: dict) -> list[str]:
@@ -44,6 +44,7 @@ def test_obo_after_step_up(env: Env, config) -> None:
     args = payment_args(amount_gbp=50000)
     first = env.gw.call(env.token("rm1"), "payment_initiate", dict(args))
     assert first.status == "approval_required"
+    assert first.rule_id == RULE_STEPUP_AMOUNT, first
     assert env.gw.approve(env.token("approver"), first.approval_id).status == "approved"
     user_token = env.token("rm1")
     res = env.gw.call(user_token, "payment_initiate", dict(args), approval_id=first.approval_id)
@@ -78,6 +79,7 @@ def test_unauthenticated_call_makes_no_downstream_call(env: Env, config) -> None
 def test_step_up_pending_makes_no_downstream_call(env: Env) -> None:
     res = env.gw.call(env.token("rm1"), "payment_initiate", payment_args(amount_gbp=20000))
     assert res.status == "approval_required"
+    assert res.rule_id == RULE_STEPUP_AMOUNT, res
     assert env.downstream() == []
 
 
@@ -86,4 +88,10 @@ def test_non_payment_tools_do_not_hit_payments_api(env: Env) -> None:
     env.gw.call(tok, "customer_lookup", {"customer_id": "CUST-TEST-0001"})
     env.gw.call(tok, "account_statement", {"account_id": "NB-ACC-TEST-0001"})
     env.gw.call(tok, "doc_search", {"query": "acme client file"})
+    assert env.downstream() == []
+
+
+def test_new_payee_pending_makes_no_downstream_call(env: Env) -> None:
+    res = env.gw.call(env.token("rm1"), "payment_initiate", new_payee_args(amount_gbp=500))
+    assert res.status == "approval_required"
     assert env.downstream() == []

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from tests.conftest import Env, payment_args
+from tests.conftest import RULE_STEPUP_AMOUNT, Env, payment_args
 
 BIG = 25000
 
@@ -13,6 +13,7 @@ def _request(env: Env, user: str = "rm1", **overrides: Any) -> tuple[dict[str, A
     args = payment_args(amount_gbp=BIG, **overrides)
     res = env.gw.call(env.token(user), "payment_initiate", dict(args))
     assert res.status == "approval_required", res
+    assert res.rule_id == RULE_STEPUP_AMOUNT, res
     assert res.approval_id
     assert res.content is None
     return args, res.approval_id
@@ -48,12 +49,14 @@ def test_just_over_threshold_needs_approval(env: Env, config) -> None:
         env.token("rm1"), "payment_initiate", payment_args(amount_gbp=config.STEP_UP_THRESHOLD_GBP + 0.01)
     )
     assert res.status == "approval_required", res
+    assert res.rule_id == RULE_STEPUP_AMOUNT, res
     assert res.approval_id
 
 
 def test_well_over_threshold_needs_approval(env: Env) -> None:
     res = env.gw.call(env.token("rm1"), "payment_initiate", payment_args(amount_gbp=1_000_000))
     assert res.status == "approval_required", res
+    assert res.rule_id == RULE_STEPUP_AMOUNT, res
 
 
 def test_threshold_constant(config) -> None:

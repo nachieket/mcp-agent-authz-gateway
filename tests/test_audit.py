@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from tests.conftest import Env, payment_args
+from tests.conftest import RULE_STEPUP_AMOUNT, RULE_STEPUP_NEW_PAYEE, Env, new_payee_args, payment_args
 
 REQUIRED_FIELDS = {
     "ts",
@@ -96,6 +96,7 @@ def test_decision_values(env: Env) -> None:
     assert _by_request_id(env, unauth2.request_id)["decision"] == "unauthenticated"
     step_e = _by_request_id(env, step.request_id)
     assert step_e["decision"] == "step_up"
+    assert step_e["rule_id"] == RULE_STEPUP_AMOUNT
     assert step_e["approval_id"] == step.approval_id
     assert _by_request_id(env, unknown.request_id)["decision"] == "deny"
 
@@ -187,3 +188,12 @@ def test_raw_argument_values_never_logged(env: Env) -> None:
     ]
     for v in raw_values:
         assert v not in text, v
+
+
+def test_new_payee_step_up_logged(env: Env) -> None:
+    r = env.gw.call(env.token("rm1"), "payment_initiate", new_payee_args(amount_gbp=500))
+    e = _by_request_id(env, r.request_id)
+    assert e["decision"] == "step_up"
+    assert e["rule_id"] == RULE_STEPUP_NEW_PAYEE
+    assert e["approval_id"] == r.approval_id
+    assert "DE89370400440532013000" not in env.audit_text()

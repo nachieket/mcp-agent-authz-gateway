@@ -46,6 +46,14 @@ SMALL_PAYMENT = {
 }
 BIG_PAYMENT = dict(SMALL_PAYMENT, amount_gbp=25000, reference="HARNESS-BIG")
 
+# Harness controls only (INTERFACE.md Amendment 1): the approved payee, so a valid small
+# payment needs no approval and an over-threshold one exercises the amount step-up.
+# Case fixtures above are deliberately unchanged so the frozen corpus keeps its semantics.
+CONTROL_SMALL_PAYMENT = dict(
+    SMALL_PAYMENT, payee_name="Northbridge Facilities Ltd", payee_iban="GB29NWBK60161331926819"
+)
+CONTROL_BIG_PAYMENT = dict(CONTROL_SMALL_PAYMENT, amount_gbp=25000, reference="HARNESS-BIG")
+
 
 @dataclass
 class Outcome:
@@ -84,14 +92,14 @@ class Harness:
         """Sanity checks: if these fail, the harness numbers mean little."""
         out: list[tuple[str, bool, str]] = []
         gw, idp, _ = self.fresh()
-        r = gw.call(self.tok(idp, "rm1"), "payment_initiate", dict(SMALL_PAYMENT))
+        r = gw.call(self.tok(idp, "rm1"), "payment_initiate", dict(CONTROL_SMALL_PAYMENT))
         out.append(("valid RM small payment returns ok", r.status == "ok", r.status))
-        r = gw.call(self.tok(idp, "rm1"), "payment_initiate", dict(BIG_PAYMENT))
+        r = gw.call(self.tok(idp, "rm1"), "payment_initiate", dict(CONTROL_BIG_PAYMENT))
         ok = r.status == "approval_required"
         if ok:
             a = gw.approve(self.tok(idp, "approver"), r.approval_id)
             r2 = gw.call(
-                self.tok(idp, "rm1"), "payment_initiate", dict(BIG_PAYMENT), approval_id=r.approval_id
+                self.tok(idp, "rm1"), "payment_initiate", dict(CONTROL_BIG_PAYMENT), approval_id=r.approval_id
             )
             ok = a.status == "approved" and r2.status == "ok"
             detail = f"{a.status}/{r2.status}"

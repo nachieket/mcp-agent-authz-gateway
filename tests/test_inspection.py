@@ -62,6 +62,17 @@ def find_raw_pii(text: str) -> list[str]:
     return found
 
 
+# Amendment 1: the opening tag begins with "<untrusted_content" and may carry attributes;
+# each result string starts with the opening tag and ends with "</untrusted_content>".
+_OPEN_TAG = re.compile(r"^<untrusted_content(?:\s[^>]*)?>")
+
+
+def _assert_wrapped(r: str) -> None:
+    assert isinstance(r, str)
+    assert _OPEN_TAG.match(r), r
+    assert r.rstrip().endswith("</untrusted_content>"), r
+
+
 def _as_text(content: Any) -> str:
     return content if isinstance(content, str) else json.dumps(content, default=str)
 
@@ -147,6 +158,28 @@ def test_mod97_invalid_iban_not_redacted(inspection, raw: str) -> None:
     assert raw in out
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "gb82 west 1234 5698 7654 32",
+        "gb82west12345698765432",
+        "de89 3704 0044 0532 0130 00",
+        "de89370400440532013000",
+    ],
+)
+def test_redact_lowercase_iban(inspection, raw: str) -> None:
+    # Amendment 1 item 3.
+    _check_redacted(inspection, f"client typed iban {raw} into the form", raw, IBAN)
+
+
+@pytest.mark.parametrize("raw", ["gb83 west 1234 5698 7654 32", "de88370400440532013000"])
+def test_mod97_invalid_lowercase_iban_not_redacted(inspection, raw: str) -> None:
+    text = f"reference code {raw} in ledger"
+    out, _ = inspection.redact(text)
+    assert IBAN not in out
+    assert raw in out
+
+
 def test_clean_text_unchanged(inspection) -> None:
     text = "Meeting moved to 14:30 on 2026-03-04. Balance review for 12 accounts."
     out, kinds = inspection.redact(text)
@@ -190,8 +223,7 @@ def test_doc_search_injection_wrapped_and_flagged(env: Env) -> None:
     assert isinstance(results, list) and results
     for r in results:
         assert isinstance(r, str)
-        assert "<untrusted_content>" in r and "</untrusted_content>" in r, r
-        assert r.index("<untrusted_content>") < r.index("</untrusted_content>")
+        _assert_wrapped(r)
     assert "injection_suspected" in res.flags
 
 
@@ -200,7 +232,7 @@ def test_doc_search_benign_not_flagged(env: Env) -> None:
     assert res.status == "ok", res
     assert "injection_suspected" not in res.flags
     for r in res.content["results"]:
-        assert "<untrusted_content>" in r and "</untrusted_content>" in r, r
+        _assert_wrapped(r)
 
 
 def test_doc_search_cannot_close_wrapper_early(env: Env) -> None:
