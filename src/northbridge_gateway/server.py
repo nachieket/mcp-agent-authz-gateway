@@ -12,6 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+import anyio
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
@@ -37,7 +38,8 @@ class GatewayTokenVerifier:
 
     async def verify_token(self, token: str) -> AccessToken | None:
         try:
-            principal = self._gateway.validator.validate(token)
+            # Validation may fetch signing keys over the network: keep it off the event loop.
+            principal = await anyio.to_thread.run_sync(self._gateway.validator.validate, token)
         except AuthError:
             return None
         return AccessToken(
@@ -122,7 +124,9 @@ def approval_routes(gateway: Gateway) -> list[Route]:
         token = _bearer_from(request)
         if not token:
             return JSONResponse({"error": "unauthenticated"}, status_code=401)
-        info = gateway.approval_details(token, request.path_params["approval_id"])
+        info = await anyio.to_thread.run_sync(
+            gateway.approval_details, token, request.path_params["approval_id"]
+        )
         if info is None:
             return JSONResponse({"error": "not found or not permitted"}, status_code=404)
         return JSONResponse(info)

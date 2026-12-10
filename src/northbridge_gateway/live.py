@@ -36,9 +36,18 @@ class _EntraJwks:
         self._ttl = ttl_seconds
         self._cached: dict | None = None
         self._fetched_at = 0.0
+        self._last_forced = -float("inf")
+
+    MIN_FORCED_REFRESH_SECONDS = 300
 
     def refresh(self) -> None:
-        """Called by the validator when a token's key id is unknown (key rotation)."""
+        """Called by the validator when a token's key id is unknown (key rotation).
+
+        Rate-limited: otherwise a stream of junk tokens with random key ids would force a
+        network fetch each and hammer Entra (and stall the server)."""
+        if time.monotonic() - self._last_forced < self.MIN_FORCED_REFRESH_SECONDS:
+            return
+        self._last_forced = time.monotonic()
         self._cached = None
 
     def __call__(self) -> dict:

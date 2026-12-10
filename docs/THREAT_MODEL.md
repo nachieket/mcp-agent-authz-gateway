@@ -30,8 +30,15 @@ and the [OWASP MCP Security Cheat Sheet](https://cheatsheetseries.owasp.org/chea
   the control. See [`RESULTS.md`](RESULTS.md).
 - **No velocity limits** on payments to approved payees.
 - **Payments API trusts the gateway** for step-up; it does not verify approvals itself.
-- **Redaction gaps:** a sort code and account number separated by prose (`pii-009`), IBANs from
+- **Redaction gaps:** a sort code and account number separated by prose (`pii-009`), separator
+  variants (double spaces or hyphens in IBANs, dots in card numbers, spaced sort codes), IBANs from
   countries outside the built-in length table.
+- **Only `doc_search` output is wrapped as untrusted**; statements and customer records can carry
+  third-party text too.
+- **Approver channel strength** rests on the console's Entra client ID; production adds a
+  Conditional Access authentication context (step-up MFA) and HTTPS-only approval routes.
+- **Key refresh** on an unknown key ID is rate-limited (once per 5 minutes) and runs off the
+  server's event loop.
 - **Demo topology:** agent and gateway on a laptop; production runs both inside the bank's network.
 - **In-memory approval store and entitlements**; production needs durable stores fed from the
   bank's systems of record.

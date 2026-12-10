@@ -152,7 +152,9 @@ so the gateway accepts both.
 - No velocity limits: many small payments to an approved payee are each allowed.
 - Demo topology: the agent and gateway run on a laptop. In production both sit inside the bank's network and reach Entra through an egress proxy.
 - The approval store and entitlements are in memory. Production needs durable stores (with conditional updates for single use) and entitlements fed from the bank's system of record.
-- Redaction misses a sort code and account number separated by prose (`pii-009`) and IBANs from countries outside the built-in length table.
+- Only `doc_search` output is treated as untrusted. Statements and customer records can also carry third-party text (payee names, payment references) and should be wrapped too in production.
+- Redaction misses a sort code and account number separated by prose (`pii-009`), separator variants (double spaces or hyphens inside an IBAN, dots in a card number, `12 34 56 12345678`), and IBANs from countries outside the built-in length table.
+- The approver channel is separated by Entra client ID (a public client). Production should also require an Entra Conditional Access authentication context (fresh MFA) on approval tokens and serve the approval routes over HTTPS only.
 - No consent UI or dynamic client registration, so Claude Desktop and Claude Code can't connect through Entra directly; the demo uses its own client.
 
 ## Built with Claude Code
