@@ -1,0 +1,35 @@
+name: ci
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Mock mode only: no secrets, no cloud access.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - run: uv run ruff check src tests attacks
+      - run: uv run ruff format --check src tests attacks
+      - run: uv run pytest -q
+      - run: uv run python -m northbridge_gateway.demo
+      - run: uv run python attacks/run_attacks.py
+      - name: Attack corpus unchanged since it was frozen
+        run: git diff --exit-code attacks-frozen -- attacks/cases.yaml
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
