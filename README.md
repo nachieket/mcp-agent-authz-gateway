@@ -172,6 +172,6 @@ contract amendments, each tied to the finding that caused it.
 
 ## Related
 
-- Landing zone repo: Claude on Amazon Bedrock in eu-west-2 over PrivateLink, with a plan validator and evidence pack.
+- [claude-bedrock-eu-landing-zone](https://github.com/nachieket/claude-bedrock-eu-landing-zone): Claude on Amazon Bedrock in eu-west-2 over PrivateLink, with a plan validator, runtime checks and an evidence pack.
 
 MIT licence. Independent work, not affiliated with Anthropic or Microsoft.
