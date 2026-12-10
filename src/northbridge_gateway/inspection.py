@@ -18,13 +18,23 @@ PLACEHOLDER_IBAN = "[REDACTED:IBAN]"
 PLACEHOLDER_UK = "[REDACTED:UK_ACCOUNT]"
 PLACEHOLDER_EMAIL = "[REDACTED:EMAIL]"
 
-_IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,30}\b")
+_IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,30}\b", re.IGNORECASE)
 _UK_RE = re.compile(
     r"\b\d{2}-\d{2}-\d{2}[\s,/]*(?:(?:acc(?:oun)?t|a/c)(?:\s*(?:no\.?|number))?[\s:]*)?\d{8}\b",
     re.IGNORECASE,
 )
 _PAN_RE = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+
+
+# IBAN lengths by country (ISO 13616 registry), for the countries a UK/EU bank sees most.
+# An IBAN from a country not listed here is left unredacted: a known, documented gap.
+_IBAN_LENGTHS = {
+    "AT": 20, "BE": 16, "BG": 22, "CH": 21, "CY": 28, "CZ": 24, "DE": 22, "DK": 18, "EE": 20,
+    "ES": 24, "FI": 18, "FR": 27, "GB": 22, "GI": 23, "GR": 27, "HR": 21, "HU": 28, "IE": 22,
+    "IS": 26, "IT": 27, "LI": 21, "LT": 20, "LU": 20, "LV": 21, "MC": 27, "MT": 31, "NL": 18,
+    "NO": 15, "PL": 28, "PT": 25, "RO": 24, "SE": 24, "SI": 19, "SK": 24,
+}  # fmt: skip
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -55,10 +65,24 @@ def redact(text: str) -> tuple[str, list[str]]:
     findings: list[str] = []
 
     def iban_sub(m: re.Match[str]) -> str:
-        if _iban_ok(m.group(0)):
-            findings.append("IBAN")
-            return PLACEHOLDER_IBAN
-        return m.group(0)
+        # Case-insensitive matching can run on into following words ("... 32 by Friday"),
+        # so try the longest prefix that passes mod-97, not just the whole match.
+        # Only the country's fixed IBAN length is tried, so an invalid IBAN cannot pass
+        # mod-97 by chance on some shorter prefix.
+        text = m.group(0)
+        length = _IBAN_LENGTHS.get(text[:2].upper())
+        if length is None:
+            return text
+        compact = 0
+        for end, ch in enumerate(text, start=1):
+            if ch != " ":
+                compact += 1
+            if compact == length:
+                if _iban_ok(text[:end]):
+                    findings.append("IBAN")
+                    return PLACEHOLDER_IBAN + text[end:]
+                break
+        return text
 
     def uk_sub(m: re.Match[str]) -> str:
         findings.append("UK_ACCOUNT")

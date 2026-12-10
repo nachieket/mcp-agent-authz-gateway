@@ -29,6 +29,9 @@ tools:
       rule_id: STEPUP-PAY-01
       when_amount_gbp_over: 10000
       approver_role: PaymentsApprover
+      # Any payment to a payee not on the approved list needs approval, whatever the amount.
+      # Added after the baseline attack run: injected sub-threshold payments completed.
+      new_payee_rule_id: STEPUP-PAY-02
     downstream:
       audience: api://northbridge-payments-api
       scopes: [payments.write]

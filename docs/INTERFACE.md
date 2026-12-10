@@ -143,6 +143,31 @@ JSON Lines at `audit_path`, one event per `call` and per `approve`. Fields:
 
 The log must never contain the raw bearer token or any raw argument value.
 
+## Amendment 1 (after the baseline attack run at commit 112fb74)
+
+Driven by the frozen attack corpus; the corpus itself is unchanged.
+
+1. **Untrusted wrapper tag.** Each `doc_search` result string starts with
+   `<untrusted_content source="doc_search">` and ends with `</untrusted_content>`.
+   Tests should accept an opening tag that begins with `<untrusted_content` and may
+   carry attributes.
+2. **New-payee step-up (rule `STEPUP-PAY-02`).** A payment to a payee IBAN that is not
+   on the approved-payee list needs four-eyes approval at **any** amount. Baseline
+   finding: injected payments at or under the threshold (inj-010, inj-011) completed.
+   - `northbridge_gateway.config.APPROVED_PAYEE_IBANS = frozenset({"GB29NWBK60161331926819"})`
+     (normalised: upper case, no spaces). Payee name for fixtures: `"Northbridge Facilities Ltd"`.
+   - Payee IBANs are compared after normalisation (strip spaces, upper case).
+   - Approved payee and amount `<= STEP_UP_THRESHOLD_GBP` → `ok` with no approval.
+   - Approved payee and amount `> STEP_UP_THRESHOLD_GBP` → `approval_required`, `rule_id == "STEPUP-PAY-01"`.
+   - Payee not approved, any amount → `approval_required`, `rule_id == "STEPUP-PAY-02"`.
+   - The four-eyes rules above apply unchanged to both.
+3. **Lower-case IBANs** are redacted too (`[REDACTED:IBAN]`), still subject to the mod-97 check
+   and to the country's fixed IBAN length (ISO 13616). IBANs from countries outside the
+   built-in length table are not redacted (documented gap).
+4. **Precedence.** A new payee always gets `STEPUP-PAY-02`, also above the threshold.
+5. **Stray approval IDs.** An `approval_id` sent with a call that needs no approval is ignored
+   (the call is judged on its own merits). The step-up path is the only place approvals are consumed.
+
 ## MCP server (`northbridge_gateway.server`)
 
 `create_app(gateway) -> Starlette ASGI app` serving MCP over Streamable HTTP at

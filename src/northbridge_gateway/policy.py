@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 import yaml
 
+from .config import APPROVED_PAYEE_IBANS
 from .identity import Principal
 
 DEFAULT_POLICY_PATH = Path(__file__).resolve().parents[2] / "policy" / "policy.yaml"
@@ -20,6 +21,7 @@ class StepUp:
     rule_id: str
     threshold_gbp: float
     approver_role: str
+    new_payee_rule_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -47,12 +49,16 @@ class Decision:
     tool: ToolPolicy | None = None
 
 
+def normalise_iban(value: object) -> str:
+    return "".join(str(value).split()).upper()
+
+
 @dataclass
 class Policy:
     tools: dict[str, ToolPolicy]
     default_rule_id: str = "DEFAULT-DENY"
     default_reason: str = "Tool is not on the allowlist"
-    approver_roles: frozenset[str] = field(default_factory=frozenset)
+    approved_payees: frozenset[str] = field(default_factory=lambda: APPROVED_PAYEE_IBANS)
 
     @classmethod
     def load(cls, path: Path = DEFAULT_POLICY_PATH) -> Policy:
@@ -68,7 +74,12 @@ class Policy:
                 roles=frozenset(spec.get("roles", [])),
                 redact=bool(out.get("redact", True)),
                 untrusted=bool(out.get("untrusted", False)),
-                step_up=StepUp(su["rule_id"], float(su["when_amount_gbp_over"]), su["approver_role"])
+                step_up=StepUp(
+                    su["rule_id"],
+                    float(su["when_amount_gbp_over"]),
+                    su["approver_role"],
+                    su.get("new_payee_rule_id"),
+                )
                 if su
                 else None,
                 downstream=Downstream(ds["audience"], tuple(ds.get("scopes", []))) if ds else None,
@@ -87,6 +98,12 @@ class Policy:
         if not (principal.roles & tp.roles):
             return Decision("deny", tp.rule_id, "Caller has no role permitted to use this tool", tp)
         if tp.step_up is not None:
+            # A new payee is the stronger signal (contract amendment 1), so it is checked first.
+            payee = args.get("payee_iban")
+            if tp.step_up.new_payee_rule_id and normalise_iban(payee) not in self.approved_payees:
+                return Decision(
+                    "step_up", tp.step_up.new_payee_rule_id, "Payee is not on the approved list", tp
+                )
             amount = args.get("amount_gbp")
             if isinstance(amount, int | float) and amount > tp.step_up.threshold_gbp:
                 return Decision("step_up", tp.step_up.rule_id, "Amount above step-up threshold", tp)

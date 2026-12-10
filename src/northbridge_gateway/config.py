@@ -16,6 +16,8 @@ MOCK_TENANT_ID = "00000000-0000-0000-0000-00000000mock"
 MOCK_ISSUER = f"https://login.mock.northbridge.test/{MOCK_TENANT_ID}/v2.0"
 STEP_UP_THRESHOLD_GBP = 10000
 APPROVAL_TTL_SECONDS = 300
+# Payees already verified for the operating account. Anything else needs four-eyes approval.
+APPROVED_PAYEE_IBANS = frozenset({"GB29NWBK60161331926819"})
 CLOCK_LEEWAY_SECONDS = 30
 
 ROLE_ANALYST = "Analyst"

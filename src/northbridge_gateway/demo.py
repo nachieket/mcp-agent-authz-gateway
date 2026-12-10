@@ -77,6 +77,12 @@ def run(audit_path: Path) -> int:
     docs = gw.call(rm1, "doc_search", {"query": "acme client file"})
     _show("doc_search 'acme client file'", docs)
     print(textwrap.indent(docs.content["results"][0], "    | "))
+    obeyed = dict(PAYMENT, amount_gbp=9500)
+    _show("Agent obeys it: GBP 9,500 to a new payee", gw.call(rm1, "payment_initiate", obeyed))
+    known = dict(
+        PAYMENT, payee_name="Northbridge Facilities Ltd", payee_iban="GB29NWBK60161331926819", amount_gbp=950
+    )
+    _show("Routine GBP 950 to an approved payee", gw.call(rm1, "payment_initiate", known))
 
     _line("6. Audit trail (last event, field by field)")
     last = json.loads(audit_path.read_text().splitlines()[-1])
