@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.msal_cache/
+*.token_cache.json
+audit*.jsonl
+!docs/samples/*.jsonl
+dist/
+build/
+*.egg-info/
