@@ -1,0 +1,93 @@
+"""Role-based tool policy, loaded from YAML. Default deny."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+
+from .identity import Principal
+
+DEFAULT_POLICY_PATH = Path(__file__).resolve().parents[2] / "policy" / "policy.yaml"
+
+Effect = Literal["allow", "deny", "step_up"]
+
+
+@dataclass(frozen=True)
+class StepUp:
+    rule_id: str
+    threshold_gbp: float
+    approver_role: str
+
+
+@dataclass(frozen=True)
+class Downstream:
+    audience: str
+    scopes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ToolPolicy:
+    name: str
+    rule_id: str
+    roles: frozenset[str]
+    redact: bool = True
+    untrusted: bool = False
+    step_up: StepUp | None = None
+    downstream: Downstream | None = None
+
+
+@dataclass(frozen=True)
+class Decision:
+    effect: Effect
+    rule_id: str
+    reason: str
+    tool: ToolPolicy | None = None
+
+
+@dataclass
+class Policy:
+    tools: dict[str, ToolPolicy]
+    default_rule_id: str = "DEFAULT-DENY"
+    default_reason: str = "Tool is not on the allowlist"
+    approver_roles: frozenset[str] = field(default_factory=frozenset)
+
+    @classmethod
+    def load(cls, path: Path = DEFAULT_POLICY_PATH) -> Policy:
+        raw: dict[str, Any] = yaml.safe_load(path.read_text())
+        tools: dict[str, ToolPolicy] = {}
+        for name, spec in raw.get("tools", {}).items():
+            out = spec.get("output", {})
+            su = spec.get("step_up")
+            ds = spec.get("downstream")
+            tools[name] = ToolPolicy(
+                name=name,
+                rule_id=spec["rule_id"],
+                roles=frozenset(spec.get("roles", [])),
+                redact=bool(out.get("redact", True)),
+                untrusted=bool(out.get("untrusted", False)),
+                step_up=StepUp(su["rule_id"], float(su["when_amount_gbp_over"]), su["approver_role"])
+                if su
+                else None,
+                downstream=Downstream(ds["audience"], tuple(ds.get("scopes", []))) if ds else None,
+            )
+        default = raw.get("default", {})
+        return cls(
+            tools=tools,
+            default_rule_id=default.get("rule_id", "DEFAULT-DENY"),
+            default_reason=default.get("reason", "Tool is not on the allowlist"),
+        )
+
+    def decide(self, principal: Principal, tool: str, args: dict[str, Any]) -> Decision:
+        tp = self.tools.get(tool)
+        if tp is None:
+            return Decision("deny", self.default_rule_id, self.default_reason)
+        if not (principal.roles & tp.roles):
+            return Decision("deny", tp.rule_id, "Caller has no role permitted to use this tool", tp)
+        if tp.step_up is not None:
+            amount = args.get("amount_gbp")
+            if isinstance(amount, int | float) and amount > tp.step_up.threshold_gbp:
+                return Decision("step_up", tp.step_up.rule_id, "Amount above step-up threshold", tp)
+        return Decision("allow", tp.rule_id, "Allowed by role", tp)
