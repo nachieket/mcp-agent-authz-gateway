@@ -142,6 +142,12 @@ uv run python -m northbridge_gateway.approver --user approver <approval_id>     
 uv run python -m northbridge_gateway.agent_client --user rm1 pay --amount 25000 --approval-id <approval_id>
 ```
 
+To run the whole live acceptance plan (sign-in, MFA, token tampering, entitlements, the
+four-eyes approval, OBO, audit, and optionally a real Claude model on Bedrock reading the poisoned
+file), use `scripts/live-check.sh` (`--with-analyst`, `--trace <model id>`). It is interactive by
+design and writes a results file with no tokens or IDs in it. See
+[docs/LIVE_TEST_PLAN.md](docs/LIVE_TEST_PLAN.md).
+
 Entra v2 access tokens put the API's **application (client) ID** in `aud`, not the App ID URI,
 so the gateway accepts both.
 
