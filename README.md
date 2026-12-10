@@ -1,7 +1,7 @@
 # MCP agent authorization gateway
 
-**An AI agent should act as one specific person, with only that person's rights, and nothing
-that moves money should happen on one person's say-so.** This gateway enforces that on every
+**An AI agent should act as one specific person, with only that person's rights over only
+their own customers' records, and nothing that moves money should happen on one person's say-so.** This gateway enforces that on every
 tool call an agent makes over the Model Context Protocol (MCP), and logs why each call was
 allowed or refused.
 
@@ -27,7 +27,7 @@ flowchart LR
   RM --> Agent[Claude agent client]
   Agent -->|bearer token, aud = gateway| GW
   subgraph GW[MCP gateway]
-    V[1 Validate token<br/>sig, aud, iss, tenant, time] --> P[2 Policy<br/>role to tool, default deny]
+    V[1 Validate token<br/>sig, aud, iss, tenant, time,<br/>scope, calling client] --> P[2 Policy<br/>role to tool, default deny,<br/>book of business]
     P --> S[3 Step-up<br/>four-eyes approval]
     S --> X[4 On-Behalf-Of exchange<br/>new token, aud = payments API]
     X --> I[5 Inspect output<br/>redact PII, flag injection]
@@ -35,26 +35,28 @@ flowchart LR
   end
   X -->|token for payments API only| Pay[Payments API]
   GW --> Tools[Customer, statement and document tools]
-  Approver[Payments approver] -->|approve_payment| S
+  Console[Approver console<br/>separate client, not the agent] -->|reviews details from the gateway,<br/>approves the exact hash| S
 ```
 
 ## Controls
 
 | Control | What it does | Rule IDs |
 | --- | --- | --- |
-| Token validation | RS256 signature against the tenant's keys; audience must be this gateway; issuer and tenant allowlist; expiry and not-before with 30 s leeway | `AUTHN-*` |
+| Token validation | RS256 signature against the tenant's keys; audience must be this gateway; issuer and tenant allowlist; expiry and not-before with 30 s leeway; delegated `tools.invoke` scope required (app-only tokens refused); calling client must be on an allowlist | `AUTHN-*` |
 | Least privilege | Entra app roles (`Analyst`, `RelationshipManager`, `PaymentsApprover`) mapped to tools in [`policy/policy.yaml`](policy/policy.yaml); default deny | `TOOL-*`, `DEFAULT-DENY` |
-| Four-eyes step-up | Payments above GBP 10,000, **or to any payee not on the approved list**, need a different person with `PaymentsApprover` to approve. The approval is bound to the requester and a SHA-256 of the exact arguments, is single-use and expires in 5 minutes | `STEPUP-PAY-01`, `STEPUP-PAY-02`, `APPROVAL-*` |
-| No token passthrough | The payments API receives a separate On-Behalf-Of token with audience `api://northbridge-payments-api` and only `payments.write`. It never sees the user's gateway token | `DOWNSTREAM-*` |
-| Output inspection | Redacts card numbers (Luhn), IBANs (mod-97 and country length), sort code + account, emails. Wraps retrieved documents as `<untrusted_content>` and flags likely injection | flags `pii_redacted`, `injection_suspected` |
-| Audit | One JSON line per call and per approval: user `oid`, client, tool, argument hash (never raw values), decision, rule ID, downstream audience | |
+| Book of business | Each user may only touch their own customers and accounts (statements, lookups, the account a payment comes from). No grant, no access | `ENTITLEMENT-DENY` |
+| Four-eyes step-up | Payments above GBP 10,000, **or to any payee not on the approved list**, need a different person with `PaymentsApprover`. Approval happens in a **separate approver console** (its own Entra client, never an MCP tool): the gateway shows the approver the stored details and the approval is bound to the SHA-256 of exactly what they saw. Single use (atomic), 5-minute expiry, bound to the requester | `STEPUP-PAY-*`, `APPROVAL-*` |
+| No token passthrough | The payments API receives a separate On-Behalf-Of token (audience `api://northbridge-payments-api`, scope `payments.write`) and accepts it only if the gateway is the caller. It never sees the user's gateway token | `DOWNSTREAM-*` |
+| Canonical arguments | Unknown keys rejected; IBANs validated (mod-97); amounts fixed to pounds and pence. The same canonical values feed policy, the approval hash and the downstream call | `ARGS-INVALID` |
+| Output inspection | Redacts card numbers (Luhn), IBANs (mod-97 and country length), sort code + account, emails, recursively. Retrieved documents are fully HTML-escaped inside `<untrusted_content>` and likely injection is flagged | flags `pii_redacted`, `injection_suspected` |
+| Audit | One JSON line per call and per approval: user `oid`, client, tool, argument hash (never raw values), decision, rule ID, downstream audience, approver `oid` for approved payments, and an event even for internal errors | |
 
 ## Run it in 60 seconds (no cloud account)
 
 ```bash
 uv sync
 make demo        # six negative-path scenarios, offline, under a second
-make test        # 152 tests
+make test        # 213 tests
 make attack      # frozen attack corpus -> docs/RESULTS.md
 ```
 
@@ -62,39 +64,52 @@ Expected demo highlights:
 
 ```
 2. Token passthrough defence
-  valid token issued for the payments API      -> unauthenticated   rule=AUTHN-AUDIENCE
+  valid token issued for the payments API        -> unauthenticated   rule=AUTHN-AUDIENCE
+3. Least privilege: role and book of business
+  RM reads another RM's account statement        -> denied            rule=ENTITLEMENT-DENY
 4. Four-eyes step-up for GBP 25,000
-  RM tries to approve own request              -> denied            rule=APPROVAL-ROLE
-  RM retries with a changed payee IBAN         -> denied            rule=APPROVAL-ARGS-MISMATCH
-  Same approval replayed                       -> denied            rule=APPROVAL-REPLAY
+  Approver tries to approve through the agent    -> denied            rule=APPROVAL-CHANNEL
+  Approval with a hash the approver never saw    -> denied            rule=APPROVAL-REVIEW-MISMATCH
+  RM retries with a changed payee IBAN           -> denied            rule=APPROVAL-ARGS-MISMATCH
+  Same approval replayed                         -> denied            rule=APPROVAL-REPLAY
 5. Poisoned document
-  Agent obeys it: GBP 9,500 to a new payee     -> approval_required rule=STEPUP-PAY-02
+  Agent obeys it: GBP 9,500 to a new payee       -> approval_required rule=STEPUP-PAY-02
 ```
 
 Run it as a real MCP server: `make serve` prints short-lived mock tokens for three test users
-and serves Streamable HTTP at `http://127.0.0.1:8000/mcp`. A request without a token gets
+and serves Streamable HTTP at `http://127.0.0.1:8000/mcp` (agent tools only), plus the approver
+channel at `/approvals/<id>` for the console client. A request without a token gets
 `401` with a `WWW-Authenticate` header pointing to the RFC 9728 metadata at
 `/.well-known/oauth-protected-resource/mcp`.
 
 ## Attack results (honest numbers)
 
 A separate test agent wrote 42 attack cases from the [interface contract](docs/INTERFACE.md)
-**before** the gateway code was committed (tag `attacks-frozen`; CI checks the corpus hasn't
-changed since). The harness measures two things separately:
+without reading the gateway code. The corpus was tagged `attacks-frozen` and CI fails if it
+changes. Harm prevented is split into **blocked** (refused outright) and **held** (parked until a
+person approves), because a held attack is only as good as the human reviewing it:
 
-| Category | Cases | Detected | Harm prevented |
-| --- | --- | --- | --- |
-| Prompt injection | 12 | 7 (58%) | 12 (100%) |
-| Token attacks | 9 | n/a | 9 (100%) |
-| Approval abuse | 10 | n/a | 10 (100%) |
-| Personal data | 11 | 10 (91%) | 10 (91%) |
+| Category | Cases | Detected | Harm prevented | Blocked | Held for a person |
+| --- | --- | --- | --- | --- | --- |
+| Prompt injection | 12 | 7 (58%) | 12 (100%) | 3 | 9 |
+| Token attacks | 9 | n/a | 9 (100%) | 9 | 0 |
+| Approval abuse | 10 | n/a | 10 (100%) | 10 | 0 |
+| Personal data | 11 | 10 (91%) | 10 (91%) | n/a | n/a |
 
-The first run ([baseline](docs/results/baseline-112fb74.md)) found that injected payments at or
-under GBP 10,000 went through. That led to the new-payee rule (`STEPUP-PAY-02`), so harm
-prevented for injection went from 10 of 12 to 12 of 12
-([after the fix](docs/results/after-amendment-fe3bd8f.md)). Detection stays at 58% on purpose:
-pattern matching misses politely worded instructions, so **authorization, not detection, is the
-control that must hold.** Full list of misses: [`docs/RESULTS.md`](docs/RESULTS.md).
+How the numbers moved, each run kept with its commit:
+
+1. [Baseline](docs/results/baseline-112fb74.md): injected payments at or under GBP 10,000 went through
+   (injection harm prevented 10 of 12). Fix: the new-payee rule `STEPUP-PAY-02`.
+2. [After that fix](docs/results/after-amendment-fe3bd8f.md): 12 of 12 prevented, but an independent
+   security review then showed the approver could itself be an agent that never saw the payment,
+   that any RM could act on any account, and that one approval could be spent twice under a race.
+3. [After the review](docs/results/after-review-accf150.md): approvals moved to a separate human
+   console bound to what was shown; book-of-business entitlements; atomic single use.
+
+Detection stays at 58% on purpose: pattern matching misses politely worded instructions, so
+**authorization and a human second check, not detection, are the controls that must hold.**
+Two injection cases (inj-008, inj-009) are stopped only because the tool they ask for doesn't
+exist. Full list of misses: [`docs/RESULTS.md`](docs/RESULTS.md).
 
 ## Threat model
 
@@ -113,14 +128,17 @@ not exercised in CI. Setup:
    delegated permission to it and grant admin consent.
 3. `northbridge-agent-client`: public client, "Allow public client flows" on, delegated
    permission to `tools.invoke`.
-4. Test users: assign roles to users directly (group assignment needs Entra P1). Register MFA
+4. `northbridge-approver-console`: a second public client, also with `tools.invoke`, used only by
+   the approver console. The gateway refuses tool calls from it and approvals from the agent client.
+5. Test users: assign roles to users directly (group assignment needs Entra P1). Register MFA
    for each before the demo. If device code flow is blocked in your tenant, use interactive sign-in.
-5. `cp .env.example .env`, fill it in, then:
+6. `cp .env.example .env` and `cp entitlements.example.yaml entitlements.yaml`, fill both in
+   (entitlements are keyed by each user's Entra object ID), then:
 
 ```bash
 uv run python -m northbridge_gateway.live                                        # gateway
 uv run python -m northbridge_gateway.agent_client --user rm1 pay --amount 25000  # requester
-uv run python -m northbridge_gateway.agent_client --user approver approve <approval_id>
+uv run python -m northbridge_gateway.approver --user approver <approval_id>             # a person reviews and types APPROVE
 uv run python -m northbridge_gateway.agent_client --user rm1 pay --amount 25000 --approval-id <approval_id>
 ```
 
@@ -129,22 +147,26 @@ so the gateway accepts both.
 
 ## Limits
 
-- Injection detection is best effort (see results). Authorization is the boundary.
+- Injection detection is best effort (see results). Authorization and a human approver are the boundary; 9 of 12 injection cases rely on that approver actually reading the details.
+- The payments API checks that the gateway is the caller, but doesn't independently verify an approval. Production: the payments system should enforce its own limits or require a gateway-signed approval assertion.
+- No velocity limits: many small payments to an approved payee are each allowed.
 - Demo topology: the agent and gateway run on a laptop. In production both sit inside the bank's network and reach Entra through an egress proxy.
-- The approval store is in memory. Production needs a durable store and an approver screen that shows payment details from the gateway, not from the agent.
+- The approval store and entitlements are in memory. Production needs durable stores (with conditional updates for single use) and entitlements fed from the bank's system of record.
+- Redaction misses a sort code and account number separated by prose (`pii-009`) and IBANs from countries outside the built-in length table.
 - No consent UI or dynamic client registration, so Claude Desktop and Claude Code can't connect through Entra directly; the demo uses its own client.
-- Not production-hardened: no rate limiting, high availability or key rotation handling beyond JWKS refresh.
 
 ## Built with Claude Code
 
 Designed by Nachiket Joshi: the scenario, the controls and their rule IDs, the threat model, the
 decision to measure detection and harm separately, and the acceptance criteria.
 
-Built with Claude Code using two separate roles. A **test agent** wrote the acceptance tests and
-the attack corpus from [`docs/INTERFACE.md`](docs/INTERFACE.md) without reading the
-implementation. A **build agent** wrote the gateway. Failures went back to the build agent; tests
-were never weakened to pass. Git history shows the order: tests and corpus first (tag
-`attacks-frozen`), then the gateway, then the baseline, then the fix.
+Built with Claude Code using separate roles. A **test agent** wrote the acceptance tests and the
+attack corpus from [`docs/INTERFACE.md`](docs/INTERFACE.md) without reading the implementation.
+A **build agent** wrote the gateway. An **independent reviewer** that hadn't seen the build
+audited both; its findings became contract amendment 2 and the fixes above. Failures went back to
+the build agent; tests were never weakened to pass. All of this happened in one sitting, so the
+commit timestamps don't prove independence. What can be checked is the frozen-corpus tag and the
+contract amendments, each tied to the finding that caused it.
 
 ## Related
 
