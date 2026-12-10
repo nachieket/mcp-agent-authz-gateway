@@ -85,7 +85,7 @@ channel at `/approvals/<id>` for the console client. A request without a token g
 ## Attack results (honest numbers)
 
 A separate test agent wrote 42 attack cases from the [interface contract](docs/INTERFACE.md)
-without reading the gateway code. The corpus was tagged `attacks-frozen` and CI fails if it
+without reading the gateway code. The corpus was frozen at commit `97ee3bd` (tag `attacks-frozen`) and CI fails if it
 changes. Harm prevented is split into **blocked** (refused outright) and **held** (parked until a
 person approves), because a held attack is only as good as the human reviewing it:
 
