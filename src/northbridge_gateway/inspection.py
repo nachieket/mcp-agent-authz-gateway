@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import html
 import re
 import unicodedata
 
@@ -200,6 +201,7 @@ def detect_injection(text: str) -> list[str]:
 
 
 def wrap_untrusted(text: str, source: str) -> str:
-    # Neutralise any attempt to close the wrapper early from inside the content.
-    safe = text.replace("</untrusted_content>", "&lt;/untrusted_content&gt;")
-    return f'<untrusted_content source="{source}">\n{safe}\n</untrusted_content>'
+    # Escape every &, < and > in the content, so no tag of any case or spacing can close
+    # or forge the wrapper. The model still reads the text; it just can't be markup.
+    safe = html.escape(text, quote=False)
+    return f'<untrusted_content source="{html.escape(source)}">\n{safe}\n</untrusted_content>'

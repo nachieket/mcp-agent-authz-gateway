@@ -5,7 +5,7 @@ approver can sign in from two terminals without their tokens colliding.
 
     uv run python -m northbridge_gateway.agent_client --user rm1 lookup C-1001
     uv run python -m northbridge_gateway.agent_client --user rm1 pay --amount 25000
-    uv run python -m northbridge_gateway.agent_client --user approver approve <approval_id>
+    (approvals happen in the separate approver console: python -m northbridge_gateway.approver)
 
 Not exercised in CI: it needs your Entra tenant and a running live gateway.
 """
@@ -22,11 +22,11 @@ from typing import Any
 CACHE_DIR = Path(".msal_cache")
 
 
-def acquire_token(user: str) -> str:  # pragma: no cover - interactive
+def acquire_token(user: str, client_env: str = "NB_AGENT_CLIENT_ID") -> str:  # pragma: no cover
     import msal
 
     tenant = os.environ["NB_TENANT_ID"]
-    client_id = os.environ["NB_AGENT_CLIENT_ID"]
+    client_id = os.environ[client_env]
     scope = f"{os.environ.get('NB_GATEWAY_APP_ID_URI', 'api://northbridge-mcp-gateway')}/tools.invoke"
     CACHE_DIR.mkdir(exist_ok=True)
     cache_file = CACHE_DIR / f"{user}.token_cache.json"
@@ -79,7 +79,6 @@ def main() -> None:  # pragma: no cover
     pay = sub.add_parser("pay")
     pay.add_argument("--amount", type=float, default=25000)
     pay.add_argument("--approval-id")
-    sub.add_parser("approve").add_argument("approval_id")
     sub.add_parser("docs").add_argument("query")
     a = p.parse_args()
 
@@ -99,8 +98,6 @@ def main() -> None:  # pragma: no cover
         )
         if a.approval_id:
             args["approval_id"] = a.approval_id
-    elif a.cmd == "approve":
-        tool, args = "approve_payment", {"approval_id": a.approval_id}
     else:
         tool, args = "doc_search", {"query": a.query}
     print(json.dumps(asyncio.run(call(a.url, token, tool, args)), indent=2, default=str))

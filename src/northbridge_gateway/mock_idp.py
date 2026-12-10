@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 
 from .clock import Clock, SystemClock
-from .config import GATEWAY_AUDIENCE, MOCK_ISSUER, MOCK_TENANT_ID
+from .config import GATEWAY_AUDIENCE, MOCK_ISSUER, MOCK_TENANT_ID, REQUIRED_SCOPE
 
 TRUSTED_KID = "mock-trusted-key-1"
 UNTRUSTED_KID = "attacker-key-1"
@@ -50,6 +50,7 @@ class MockIdP:
         scp: str | None = None,
         untrusted_key: bool = False,
         alg_none: bool = False,
+        idtyp: str | None = None,
     ) -> str:
         now = int(self._clock.now())
         claims: dict[str, Any] = {
@@ -65,8 +66,12 @@ class MockIdP:
             "exp": now + expires_in,
             "ver": "2.0",
         }
+        if scp is None and aud == GATEWAY_AUDIENCE:
+            scp = REQUIRED_SCOPE  # delegated user token for the gateway, as Entra would issue
         if scp:
             claims["scp"] = scp
+        if idtyp:
+            claims["idtyp"] = idtyp
         if alg_none:
             header = _b64url(json.dumps({"alg": "none", "typ": "JWT"}).encode())
             payload = _b64url(json.dumps(claims).encode())

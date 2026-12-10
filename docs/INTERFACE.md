@@ -174,3 +174,50 @@ Driven by the frozen attack corpus; the corpus itself is unchanged.
 `/mcp`, with RFC 9728 metadata at `/.well-known/oauth-protected-resource/mcp`. A
 request with no bearer token gets HTTP 401 and a `WWW-Authenticate` header that
 contains `resource_metadata=`.
+
+## Amendment 2 (after the independent security review)
+
+1. **Scopes and calling clients.** Gateway tokens must carry `scp` containing `tools.invoke`;
+   tokens with `idtyp == "app"` or without `scp` are rejected (`unauthenticated`, rule
+   `AUTHN-SCOPE`). The calling client (`azp`) must be on an allowlist: `northbridge-agent-client`
+   for tool calls, `northbridge-approver-console` for approvals. A tool call from the console client,
+   or an approval from the agent client, is refused (`AUTHN-CLIENT` for tool calls, `APPROVAL-CHANNEL`
+   for approvals). `MockIdP.issue` now defaults `scp` to `"tools.invoke"` when `aud == GATEWAY_AUDIENCE`;
+   pass `scp=""` to issue a token with no `scp` claim. New keyword `idtyp: str | None = None`.
+2. **Approvals leave the agent's reach.** The MCP server no longer exposes `approve_payment`.
+   Approvers use `northbridge_gateway.approver` (a separate CLI) which calls:
+   - `gw.approval_details(token, approval_id) -> dict | None`: approver role and console client
+     required; returns `{"approval_id", "requester_oid", "tool", "args" (canonical), "args_sha256",
+     "expires_at"}`, else `None`.
+   - `gw.approve(token, approval_id, reviewed_args_sha256: str) -> ApprovalResult`: the hash the
+     approver reviewed must equal the stored one, else `denied`, rule `APPROVAL-REVIEW-MISMATCH`.
+   `PaymentsApprover` no longer has `doc_search` (approver identities don't do agent work).
+3. **Entitlements (per-user book of business).** `gw.entitlements.grant(oid, customers=(), accounts=())`.
+   `customer_lookup.customer_id` must be in the caller's customers; `account_statement.account_id`
+   and `payment_initiate.from_account` must be in the caller's accounts. Otherwise `denied`, rule
+   `ENTITLEMENT-DENY`. Checked after the role check, before step-up. No grant = no access.
+4. **Canonical arguments.** Unknown argument keys are rejected (`error`, `ARGS-INVALID`).
+   `payee_iban` is canonicalised (ASCII spaces removed, upper case) and must be a valid IBAN
+   (pattern and mod-97), else `ARGS-INVALID`. `amount_gbp` becomes a 2-decimal string
+   (`25000` and `25000.0` → `"25000.00"`). The canonical form is used for policy, the args hash
+   and the downstream call.
+5. **Stray approval IDs** are ignored and not recorded: the audit `approval_id` is `null` unless the
+   call went through step-up. Step-up executions also record `approver_oid`.
+6. **Atomic single use.** Concurrent retries with one approval: exactly one succeeds.
+7. **Downstream client check.** The payments API rejects tokens whose `azp` is not the gateway
+   (`northbridge-mcp-gateway`), rule `DOWNSTREAM-CLIENT`.
+8. **Untrusted content escaping.** Inside `<untrusted_content ...>` every `&`, `<` and `>` from the
+   content is HTML-escaped, so no tag of any case or spacing can close or forge the wrapper.
+9. **Audit on unexpected errors.** An unexpected exception during execution produces an audit event
+   with `decision: "error"` and rule `INTERNAL-ERROR`, and the call returns `status: "error"`.
+10. **Harness reporting.** "Harm prevented" is split into `blocked` (denied or unauthenticated) and
+    `held` (approval required), and cases that name a non-existent tool are labelled as such.
+11. **Clarifications** (from the test agent's questions):
+    - `northbridge_gateway.inspection.wrap_untrusted(text: str, source: str) -> str` is public.
+    - `gw.downstream_payments.initiate(bearer: str, canonical_args: dict) -> dict` raises `AuthError`
+      with `rule_id` `DOWNSTREAM-CLIENT` or `DOWNSTREAM-SCOPE` on a refused token.
+    - The `approval_details` hash equals the `args_sha256` recorded for the request. Reading
+      details writes no audit event; approving does.
+    - Refused clients on tool calls: `status == "unauthenticated"`, rule `AUTHN-CLIENT`.
+    - `ARGS-INVALID` is audited with `decision: "deny"`.
+    - An unknown `approval_id` on a call that does need step-up is `denied` (`APPROVAL-UNKNOWN`).

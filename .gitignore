@@ -13,3 +13,4 @@ audit*.jsonl
 dist/
 build/
 *.egg-info/
+entitlements.yaml

@@ -18,7 +18,8 @@ tools:
 
   doc_search:
     rule_id: TOOL-DOCS-01
-    roles: [Analyst, RelationshipManager, PaymentsApprover]
+    # Approver identities do not do agent work, so a poisoned document can't reach them.
+    roles: [Analyst, RelationshipManager]
     output: { redact: true, untrusted: true }
 
   payment_initiate:

@@ -15,11 +15,12 @@ import time
 from pathlib import Path
 
 import httpx
+import yaml
 
 from .approvals import ApprovalStore
 from .audit import AuditLog
 from .clock import SystemClock
-from .config import APPROVAL_TTL_SECONDS, LiveSettings
+from .config import APPROVAL_TTL_SECONDS, REQUIRED_SCOPE, LiveSettings
 from .gateway import Gateway
 from .identity import TokenValidator
 from .obo import EntraOboExchanger
@@ -36,6 +37,10 @@ class _EntraJwks:
         self._cached: dict | None = None
         self._fetched_at = 0.0
 
+    def refresh(self) -> None:
+        """Called by the validator when a token's key id is unknown (key rotation)."""
+        self._cached = None
+
     def __call__(self) -> dict:
         if self._cached is None or time.monotonic() - self._fetched_at > self._ttl:
             response = httpx.get(self._uri, timeout=5.0)
@@ -50,19 +55,41 @@ def build_live_gateway(audit_path: Path, settings: LiveSettings | None = None) -
     clock = SystemClock()
     jwks = _EntraJwks(s.jwks_uri)
     tenants = (s.tenant_id, *s.extra_allowed_tenants)
-    validator = TokenValidator(jwks, s.issuer, s.audiences, tenants, clock)
+    agent_client = os.environ["NB_AGENT_CLIENT_ID"]
+    approver_client = os.environ["NB_APPROVER_CLIENT_ID"]
+    validator = TokenValidator(
+        jwks,
+        s.issuer,
+        s.audiences,
+        tenants,
+        clock,
+        required_scope=REQUIRED_SCOPE,
+        allowed_clients=[agent_client, approver_client],
+    )
     payments_client_id = os.environ.get("NB_PAYMENTS_CLIENT_ID", "")
     payments_validator = TokenValidator(
         jwks, s.issuer, [a for a in (payments_client_id, s.payments_app_id_uri) if a], tenants, clock
     )
-    return Gateway(
+    gateway = Gateway(
         validator=validator,
         policy=Policy.load(),
         approvals=ApprovalStore(clock, APPROVAL_TTL_SECONDS),
         exchanger=EntraOboExchanger(s.tenant_id, s.gateway_client_id, s.gateway_client_secret),
-        payments_api=MockPaymentsAPI(payments_validator),
+        payments_api=MockPaymentsAPI(payments_validator, gateway_client_id=s.gateway_client_id),
         audit=AuditLog(audit_path, clock),
+        agent_client_id=agent_client,
+        approver_client_id=approver_client,
     )
+    load_entitlements(gateway, Path(os.environ.get("NB_ENTITLEMENTS_FILE", "entitlements.yaml")))
+    return gateway
+
+
+def load_entitlements(gateway: Gateway, path: Path) -> None:
+    """entitlements.yaml (git-ignored): {<user oid>: {customers: [...], accounts: [...]}}"""
+    if not path.exists():
+        raise SystemExit(f"Live mode needs {path}: without it nobody is entitled to any record.")
+    for oid, grant in (yaml.safe_load(path.read_text()) or {}).items():
+        gateway.entitlements.grant(str(oid), grant.get("customers", []), grant.get("accounts", []))
 
 
 def main() -> None:  # pragma: no cover

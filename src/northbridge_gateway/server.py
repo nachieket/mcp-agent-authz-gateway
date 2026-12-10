@@ -17,8 +17,12 @@ from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 
-from .config import MOCK_ISSUER
+from .config import AGENT_CLIENT_ID, APPROVER_CONSOLE_CLIENT_ID, MOCK_ISSUER
+from .demo_data import grant_demo_entitlements
 from .gateway import Gateway, build_mock_gateway
 from .identity import AuthError
 
@@ -102,17 +106,53 @@ def build_server(gateway: Gateway, issuer_url: str, resource_url: str) -> MCPSer
         }
         return result(gateway.call(_bearer(), "payment_initiate", args, approval_id=approval_id))
 
-    @server.tool(description="Approve a pending payment (PaymentsApprover role; not your own request).")
-    def approve_payment(approval_id: str) -> dict[str, Any]:
-        return result(gateway.approve(_bearer(), approval_id))
-
     return server
+
+
+def _bearer_from(request: Request) -> str | None:
+    header = request.headers.get("authorization", "")
+    return header[7:].strip() if header.lower().startswith("bearer ") else None
+
+
+def approval_routes(gateway: Gateway) -> list[Route]:
+    """The approver channel. Deliberately NOT an MCP tool: the agent never sees it, and the
+    gateway only accepts approvals from the approver console client."""
+
+    async def details(request: Request) -> JSONResponse:
+        token = _bearer_from(request)
+        if not token:
+            return JSONResponse({"error": "unauthenticated"}, status_code=401)
+        info = gateway.approval_details(token, request.path_params["approval_id"])
+        if info is None:
+            return JSONResponse({"error": "not found or not permitted"}, status_code=404)
+        return JSONResponse(info)
+
+    async def approve(request: Request) -> JSONResponse:
+        token = _bearer_from(request)
+        if not token:
+            return JSONResponse({"error": "unauthenticated"}, status_code=401)
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "JSON body required"}, status_code=400)
+        result = gateway.approve(
+            token, request.path_params["approval_id"], str(body.get("reviewed_args_sha256", ""))
+        )
+        return JSONResponse(asdict(result), status_code=200 if result.status == "approved" else 403)
+
+    return [
+        Route("/approvals/{approval_id}", details, methods=["GET"]),
+        Route("/approvals/{approval_id}/approve", approve, methods=["POST"]),
+    ]
 
 
 def create_app(
     gateway: Gateway, issuer_url: str = MOCK_ISSUER, resource_url: str = DEFAULT_RESOURCE_URL
 ) -> Starlette:
-    return build_server(gateway, issuer_url, resource_url).streamable_http_app()
+    app = build_server(gateway, issuer_url, resource_url).streamable_http_app()
+    for route in approval_routes(gateway):
+        app.router.routes.append(route)
+    return app
 
 
 def main() -> None:  # pragma: no cover - manual entry point
@@ -124,14 +164,16 @@ def main() -> None:  # pragma: no cover - manual entry point
             "Live server mode: see README 'Live mode with Entra ID' (live.py builds the gateway)."
         )
     gateway, idp, _ = build_mock_gateway(Path("audit.jsonl"))
+    grant_demo_entitlements(gateway)
     # Mock tokens are signed by an in-memory key that dies with this process.
     print("Mock mode. Test bearer tokens (valid 1 hour, this process only):")
-    for label, oid, roles in (
-        ("analyst", "oid-analyst-01", ["Analyst"]),
-        ("rm1", "oid-rm-01", ["RelationshipManager"]),
-        ("approver", "oid-approver-01", ["PaymentsApprover"]),
+    for label, oid, roles, azp in (
+        ("analyst", "oid-analyst-01", ["Analyst"], AGENT_CLIENT_ID),
+        ("rm1", "oid-rm-01", ["RelationshipManager"], AGENT_CLIENT_ID),
+        ("approver", "oid-approver-01", ["PaymentsApprover"], APPROVER_CONSOLE_CLIENT_ID),
     ):
-        print(f"  {label:<9} {idp.issue(oid, roles, expires_in=3600)}")
+        print(f"  {label:<9} {idp.issue(oid, roles, azp=azp, expires_in=3600)}")
+    print("Approver channel: GET /approvals/<id>, POST /approvals/<id>/approve {reviewed_args_sha256}")
     uvicorn.run(create_app(gateway), host="127.0.0.1", port=8000)
 
 

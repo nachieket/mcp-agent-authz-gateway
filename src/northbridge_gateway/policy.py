@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
@@ -91,12 +92,20 @@ class Policy:
             default_reason=default.get("reason", "Tool is not on the allowlist"),
         )
 
-    def decide(self, principal: Principal, tool: str, args: dict[str, Any]) -> Decision:
+    def decide_role(self, principal: Principal, tool: str) -> Decision:
         tp = self.tools.get(tool)
         if tp is None:
             return Decision("deny", self.default_rule_id, self.default_reason)
         if not (principal.roles & tp.roles):
             return Decision("deny", tp.rule_id, "Caller has no role permitted to use this tool", tp)
+        return Decision("allow", tp.rule_id, "Allowed by role", tp)
+
+    def decide(self, principal: Principal, tool: str, args: dict[str, Any]) -> Decision:
+        """Role check, then step-up rules. `args` must already be canonical."""
+        role = self.decide_role(principal, tool)
+        tp = role.tool
+        if role.effect == "deny" or tp is None:
+            return role
         if tp.step_up is not None:
             # A new payee is the stronger signal (contract amendment 1), so it is checked first.
             payee = args.get("payee_iban")
@@ -104,7 +113,7 @@ class Policy:
                 return Decision(
                     "step_up", tp.step_up.new_payee_rule_id, "Payee is not on the approved list", tp
                 )
-            amount = args.get("amount_gbp")
-            if isinstance(amount, int | float) and amount > tp.step_up.threshold_gbp:
+            amount = Decimal(str(args.get("amount_gbp", "0")))
+            if amount > Decimal(str(tp.step_up.threshold_gbp)):
                 return Decision("step_up", tp.step_up.rule_id, "Amount above step-up threshold", tp)
         return Decision("allow", tp.rule_id, "Allowed by role", tp)

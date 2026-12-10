@@ -1,0 +1,6 @@
+# Copy to entitlements.yaml (git-ignored). Keys are Entra user object IDs (oid).
+"<rm1 oid>":
+  customers: [C-1001]
+  accounts: [NB-OPS-001, NB-ACME-001]
+"<analyst oid>":
+  customers: [C-1001, C-1002]

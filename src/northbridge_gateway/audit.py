@@ -30,6 +30,7 @@ FIELDS = (
     "downstream_audience",
     "flags",
     "approval_id",
+    "approver_oid",
 )
 
 

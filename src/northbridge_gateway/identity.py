@@ -49,6 +49,8 @@ class TokenValidator:
         allowed_tenants: Iterable[str],
         clock: Clock,
         leeway: int = CLOCK_LEEWAY_SECONDS,
+        required_scope: str | None = None,
+        allowed_clients: Iterable[str] | None = None,
     ) -> None:
         self._jwks_provider = jwks_provider
         self._issuer = issuer
@@ -56,6 +58,8 @@ class TokenValidator:
         self._tenants = frozenset(allowed_tenants)
         self._clock = clock
         self._leeway = leeway
+        self._required_scope = required_scope
+        self._clients = frozenset(allowed_clients) if allowed_clients is not None else None
 
     def validate(self, token: str | None) -> Principal:
         if not token:
@@ -87,25 +91,40 @@ class TokenValidator:
             raise AuthError("AUTHN-MALFORMED", "Token could not be decoded") from exc
 
         self._check_claims(claims)
+        scopes = frozenset(str(claims.get("scp", "")).split())
+        if self._required_scope is not None:
+            # App-only tokens carry no scp (and may carry idtyp=app): no user, no agent call.
+            if claims.get("idtyp") == "app" or self._required_scope not in scopes:
+                raise AuthError("AUTHN-SCOPE", "Token lacks the delegated tools.invoke scope")
+        client = str(claims.get("azp") or claims.get("appid") or "")
+        if self._clients is not None and client not in self._clients:
+            raise AuthError("AUTHN-CLIENT", "Calling client is not allowed")
         return Principal(
             oid=str(claims["oid"]),
             tid=str(claims["tid"]),
-            client_id=str(claims.get("azp") or claims.get("appid") or "unknown"),
+            client_id=client or "unknown",
             roles=frozenset(claims.get("roles") or ()),
-            scopes=frozenset(str(claims.get("scp", "")).split()),
+            scopes=scopes,
             expires_at=int(claims["exp"]),
         )
 
     def _signing_key(self, kid: str | None) -> Any:
         if not kid:
             raise AuthError("AUTHN-SIGNATURE", "Token has no key id")
-        try:
-            jwks = PyJWKSet.from_dict(self._jwks_provider())
-        except jwt.PyJWTError as exc:
-            raise AuthError("AUTHN-JWKS", "Signing keys unavailable") from exc
-        for jwk in jwks.keys:
-            if jwk.key_id == kid:
-                return jwk.key
+        for attempt in range(2):
+            try:
+                if attempt == 1:
+                    # Unknown kid: the IdP may have rotated keys. Refresh once, if supported.
+                    refresh = getattr(self._jwks_provider, "refresh", None)
+                    if refresh is None:
+                        break
+                    refresh()
+                jwks = PyJWKSet.from_dict(self._jwks_provider())
+            except Exception as exc:  # network or parse failure: fail closed with a clear rule
+                raise AuthError("AUTHN-JWKS", "Signing keys unavailable") from exc
+            for jwk in jwks.keys:
+                if jwk.key_id == kid:
+                    return jwk.key
         raise AuthError("AUTHN-SIGNATURE", "Token signed with an unknown key")
 
     def _check_claims(self, claims: dict[str, Any]) -> None:

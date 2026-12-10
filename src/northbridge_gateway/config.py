@@ -20,6 +20,11 @@ APPROVAL_TTL_SECONDS = 300
 APPROVED_PAYEE_IBANS = frozenset({"GB29NWBK60161331926819"})
 CLOCK_LEEWAY_SECONDS = 30
 
+REQUIRED_SCOPE = "tools.invoke"
+AGENT_CLIENT_ID = "northbridge-agent-client"
+APPROVER_CONSOLE_CLIENT_ID = "northbridge-approver-console"
+GATEWAY_CLIENT_ID = "northbridge-mcp-gateway"
+
 ROLE_ANALYST = "Analyst"
 ROLE_RM = "RelationshipManager"
 ROLE_APPROVER = "PaymentsApprover"
